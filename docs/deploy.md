@@ -3,7 +3,7 @@
 What runs where (TD §3):
 
 ```
-DigitalOcean droplet (https://<ip-with-dashes>.sslip.io)      Accountant's Windows PC
+Server, e.g. a Vultr instance (https://<ip-with-dashes>.sslip.io)   Accountant's Windows PC
   Caddy (HTTPS) → API (accounts, sign-in, licenses)  ◀──────  AI Accounting Assistant.exe ──COM──▶ 1C
   PostgreSQL, daily backups                                    (the books stay on the PC)
 ```
@@ -20,8 +20,8 @@ On **your laptop** (PowerShell or a terminal):
 ssh-keygen -t ed25519 -f platform-deploy -N ""      # makes platform-deploy and platform-deploy.pub
 ```
 
-Add the public key to the droplet. Either paste `platform-deploy.pub` in DigitalOcean →
-Droplet → Access, or run:
+Add the public key to the server. Either paste `platform-deploy.pub` in the hosting's SSH keys when
+creating the server (Vultr: Products → SSH Keys), or run:
 
 ```bash
 ssh root@<SERVER_IP> "cat >> ~/.ssh/authorized_keys" < platform-deploy.pub
@@ -32,7 +32,7 @@ secret** and add:
 
 | Secret           | Value                                                             |
 | ---------------- | ----------------------------------------------------------------- |
-| `DEPLOY_HOST`    | the droplet's IP                                                  |
+| `DEPLOY_HOST`    | the server's IP                                                   |
 | `DEPLOY_SSH_KEY` | the whole content of the `platform-deploy` file (the private key) |
 
 ## 2. Deploy the server
@@ -40,7 +40,7 @@ secret** and add:
 GitHub → **Actions → Deploy server → Run workflow**. The workflow:
 
 1. builds the API image and pushes it to GitHub Container Registry;
-2. copies `deploy/` to `/opt/platform` on the droplet;
+2. copies `deploy/` to `/opt/platform` on the server;
 3. the first time: installs Docker, opens only ports 22, 80 and 443, and writes
    `/opt/platform/.env` with new secrets (database password, JWT secret, the license signing key);
 4. starts PostgreSQL, the API and Caddy, and waits until `https://<ip>.sslip.io/health` answers.
@@ -164,3 +164,12 @@ ls backups/                          # daily database dumps, 14 days
 
 Turning off open sign-up (later, when the website takes it over): set `ALLOW_REGISTRATION=false`
 in `.env`, then run `docker compose up -d`.
+
+## Server hosting
+
+The deploy only needs an Ubuntu 24.04 LTS server with SSH as root: it is not tied to one hosting company.
+The production server is a Vultr Cloud Compute instance (1 vCPU, 2 GB, Frankfurt, automatic backups on).
+The earlier DigitalOcean server was destroyed by the host for an unpaid balance, with its database and
+`/opt/platform/.env`; keep payment on automatic, and copy the `backups/` dumps off the server.
+When the server's IP changes, update the `DEPLOY_HOST` secret, `apps/web/vercel.json` and
+`apps/web/src/lib/config.ts`, and build the desktop with the new `api_url` (installed apps point to the old address).
