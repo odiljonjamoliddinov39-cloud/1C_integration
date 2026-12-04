@@ -20,11 +20,27 @@ if command -v ufw >/dev/null 2>&1; then
   ufw --force enable >/dev/null
 fi
 
+# The server's public IPv4 address: the host's metadata service first (DigitalOcean), then public lookups. An answer
+# counts only when it is a dotted IPv4: another host's metadata path can answer 200 with a page or nothing, and an empty
+# address made SITE_ADDRESS ".sslip.io", for which Caddy can get no certificate.
+public_ip() {
+  local candidate
+  for candidate in \
+    "$(curl -fsS --max-time 3 http://169.254.169.254/metadata/v1/interfaces/public/0/ipv4/address 2>/dev/null || true)" \
+    "$(curl -fsS --max-time 5 https://api.ipify.org 2>/dev/null || true)" \
+    "$(curl -fsS --max-time 5 https://ifconfig.me 2>/dev/null || true)"; do
+    if [[ "$candidate" =~ ^([0-9]{1,3}\.){3}[0-9]{1,3}$ ]]; then
+      echo "$candidate"
+      return 0
+    fi
+  done
+  return 1
+}
+
 mkdir -p backups downloads
 if [ ! -f .env ]; then
   echo "Writing $APP_DIR/.env with new secrets..."
-  ip=$(curl -fsS --max-time 3 http://169.254.169.254/metadata/v1/interfaces/public/0/ipv4/address 2>/dev/null \
-    || curl -fsS --max-time 5 https://api.ipify.org)
+  ip=$(public_ip) || { echo "Could not find this server's public IP: write SITE_ADDRESS in $APP_DIR/.env by hand." >&2; exit 1; }
   secret() { openssl rand -base64 48 | tr -d '\n/+=' | cut -c1-48; }
   key=$(openssl genpkey -algorithm ed25519 | awk 'NF { printf "%s\\n", $0 }')
   umask 077
@@ -38,6 +54,15 @@ LICENSE_PRIVATE_KEY='${key}'
 ALLOW_REGISTRATION=true
 ENV
 fi
+
+# An .env written with no address (SITE_ADDRESS=".sslip.io") is repaired from the server's own IP.
+case "$(grep '^SITE_ADDRESS=' .env | cut -d= -f2-)" in
+  ""|.*)
+    ip=$(public_ip) || { echo "SITE_ADDRESS in $APP_DIR/.env is empty and the public IP is unknown." >&2; exit 1; }
+    sed -i "s#^SITE_ADDRESS=.*#SITE_ADDRESS=${ip//./-}.sslip.io#" .env
+    echo "SITE_ADDRESS repaired: ${ip//./-}.sslip.io"
+    ;;
+esac
 
 # The deploy workflow drops the Claude API key here (from the ANTHROPIC_API_KEY repository secret).
 if [ -f .anthropic-key ]; then
