@@ -170,6 +170,19 @@ in `.env`, then run `docker compose up -d`.
 The deploy only needs an Ubuntu 24.04 LTS server with SSH as root: it is not tied to one hosting company.
 The production server is a Vultr Cloud Compute instance (1 vCPU, 2 GB, Frankfurt, automatic backups on).
 The earlier DigitalOcean server was destroyed by the host for an unpaid balance, with its database and
-`/opt/platform/.env`; keep payment on automatic, and copy the `backups/` dumps off the server.
-When the server's IP changes, update the `DEPLOY_HOST` secret, `apps/web/vercel.json` and
-`apps/web/src/lib/config.ts`, and build the desktop with the new `api_url` (installed apps point to the old address).
+`/opt/platform/.env`; no dump was kept off the server, so its accounts, licenses and billing records are gone and
+the users register again. Keep payment on automatic, and copy the `backups/` dumps off the server.
+
+### When the server is replaced (in this order)
+
+1. Create the server, set the `DEPLOY_HOST` and `DEPLOY_SSH_KEY` secrets, run **Deploy server**. A new server writes a
+   new `LICENSE_PRIVATE_KEY`. (Re-using a server whose IP changed: set `SITE_ADDRESS` in `/opt/platform/.env` to the new
+   `<ip-with-dashes>.sslip.io`, the script keeps the one already there.)
+2. Take the new public key from `https://<site>/v1/license/public-key` and put it in the `PLATFORM_LICENSE_PUBLIC_KEY`
+   repository variable. A desktop built with the old key rejects every license the new server signs.
+3. Then update `apps/web/vercel.json` and `apps/web/src/lib/config.ts` (this change) and merge: the push builds the desktop
+   with the new address and publishes the installer to the new server's `/download`. Before that the download link
+   answers 404, so do not announce the server earlier.
+4. Installed apps keep the old address and the old update feed: they must be reinstalled from the website. After the
+   reinstall, **Sign out** (it clears the saved session within 15 seconds even when the old host is dead) and sign in again
+   on the new server.
