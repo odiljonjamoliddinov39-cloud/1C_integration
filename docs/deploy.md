@@ -180,6 +180,8 @@ the users register again. Keep payment on automatic, and copy the `backups/` dum
    `<ip-with-dashes>.sslip.io`, the script keeps the one already there.)
 2. Take the new public key from `https://<site>/v1/license/public-key` and put it in the `PLATFORM_LICENSE_PUBLIC_KEY`
    repository variable. A desktop built with the old key rejects every license the new server signs.
+   Also check the `PLATFORM_API_URL` repository variable: when it is set it wins over `DEPLOY_HOST` in the desktop build, so
+   clear it or set it to the new address.
 3. Then update `apps/web/vercel.json` and `apps/web/src/lib/config.ts` (this change) and merge: the push builds the desktop
    with the new address and publishes the installer to the new server's `/download`. Before that the download link
    answers 404, so do not announce the server earlier.
