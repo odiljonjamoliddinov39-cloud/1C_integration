@@ -4,5 +4,5 @@
   "installCommand": "pnpm install --frozen-lockfile --filter @platform/web...",
   "buildCommand": "pnpm build",
   "outputDirectory": "dist",
-  "rewrites": [{ "source": "/api/:path*", "destination": "https://104-248-18-86.sslip.io/:path*" }]
+  "rewrites": [{ "source": "/api/:path*", "destination": "https://95-179-163-217.sslip.io/:path*" }]
 }
