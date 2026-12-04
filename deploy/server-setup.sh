@@ -27,9 +27,11 @@ public_ip() {
   local candidate
   for candidate in \
     "$(curl -fsS --max-time 3 http://169.254.169.254/metadata/v1/interfaces/public/0/ipv4/address 2>/dev/null || true)" \
-    "$(curl -fsS --max-time 5 https://api.ipify.org 2>/dev/null || true)" \
-    "$(curl -fsS --max-time 5 https://ifconfig.me 2>/dev/null || true)"; do
-    if [[ "$candidate" =~ ^([0-9]{1,3}\.){3}[0-9]{1,3}$ ]]; then
+    "$(curl -4 -fsS --max-time 5 https://api.ipify.org 2>/dev/null || true)" \
+    "$(curl -4 -fsS --max-time 5 https://ifconfig.me 2>/dev/null || true)"; do
+    if [[ "$candidate" =~ ^([0-9]{1,3})\.([0-9]{1,3})\.([0-9]{1,3})\.([0-9]{1,3})$ ]] \
+      && [ "${BASH_REMATCH[1]}" -le 255 ] && [ "${BASH_REMATCH[2]}" -le 255 ] \
+      && [ "${BASH_REMATCH[3]}" -le 255 ] && [ "${BASH_REMATCH[4]}" -le 255 ]; then
       echo "$candidate"
       return 0
     fi
@@ -55,11 +57,16 @@ ALLOW_REGISTRATION=true
 ENV
 fi
 
-# An .env written with no address (SITE_ADDRESS=".sslip.io") is repaired from the server's own IP.
+# An .env written with no address (a missing line, an empty value or ".sslip.io") is repaired from the server's own IP.
+# A value with a real domain in it, alone or in a list, is left as it is.
 case "$(grep '^SITE_ADDRESS=' .env | cut -d= -f2-)" in
-  ""|.*)
+  ""|.sslip.io)
     ip=$(public_ip) || { echo "SITE_ADDRESS in $APP_DIR/.env is empty and the public IP is unknown." >&2; exit 1; }
-    sed -i "s#^SITE_ADDRESS=.*#SITE_ADDRESS=${ip//./-}.sslip.io#" .env
+    if grep -q '^SITE_ADDRESS=' .env; then
+      sed -i "s#^SITE_ADDRESS=.*#SITE_ADDRESS=${ip//./-}.sslip.io#" .env
+    else
+      echo "SITE_ADDRESS=${ip//./-}.sslip.io" >> .env
+    fi
     echo "SITE_ADDRESS repaired: ${ip//./-}.sslip.io"
     ;;
 esac
