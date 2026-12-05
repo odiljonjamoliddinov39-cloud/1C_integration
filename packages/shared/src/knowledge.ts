@@ -803,7 +803,14 @@ const NOISE = new Set(
     // Words of any question about a calculation: they name no subject, and a topic that has one ("qqs hisoblash") must
     // not be found by them alone.
     "hisoblash",
+    "hisoblashni",
     "hisoblanadi",
+    "расчет",
+    "рассчитать",
+    "хисоблаш",
+    "ҳисоблаш",
+    "qaysi",
+    "qaysilar",
     "hisoblang",
     "hisobla",
     "hisoblab",

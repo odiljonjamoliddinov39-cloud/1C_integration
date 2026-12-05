@@ -73,10 +73,22 @@ describe("the knowledge base", () => {
   });
 
   it("is not led to an entry by the words of any calculation question", () => {
-    // "hisoblash" (to calculate) and "какой" are in the topics of some entries but name no subject.
-    expect(searchKnowledge("hisoblash")).toEqual([]);
-    expect(searchKnowledge("qanday hisoblanadi")).toEqual([]);
-    expect(searchKnowledge("какая погода завтра")).toEqual([]);
+    // Each of these words is in the topics of some entry but names no subject: alone, they find nothing.
+    for (const word of [
+      "hisoblash",
+      "hisoblashni",
+      "хисоблаш",
+      "ҳисоблаш",
+      "расчет",
+      "расчёт",
+      "какой",
+      "какая",
+      "qaysi",
+    ])
+      expect(searchKnowledge(word), word).toEqual([]);
+    // With a subject, the entry of the subject is found.
+    expect(searchKnowledge("qaysi hujjat 1c da kerak")[0]?.id).toBe("proc_1c_documents");
+    expect(searchKnowledge("расчет ндс")[0]?.id).toBe("formula_vat");
   });
 
   it("finds nothing for a question it knows nothing about", () => {
