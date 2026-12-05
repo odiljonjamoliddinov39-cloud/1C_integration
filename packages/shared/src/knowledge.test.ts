@@ -54,6 +54,31 @@ describe("the knowledge base", () => {
     expect(searchKnowledge(question, 3).map((e) => e.id)).toContain(id);
   });
 
+  it("finds an entry whichever script, spelling or typo the question comes in", () => {
+    const first = (question: string) => searchKnowledge(question, 1)[0]?.id;
+    // Uzbek in Latin, Russian and Uzbek in Cyrillic, a typo or two: the same entry.
+    for (const question of [
+      "amortizatsiya qanday hisoblanadi",
+      "amartizatsya hisoblash",
+      "амортизация начисление",
+      "амартизация",
+      "eskirish hisoblash",
+    ])
+      expect(first(question)).toBe("entry_fixed_assets");
+    for (const question of ["maosh hisoblash", "zarplata qanday hisoblanadi", "ish haqi", "зарплата"])
+      expect(first(question)).toBe("entry_payroll");
+    for (const question of ["QQS qanday hisoblanadi", "ндс хисоблаш", "vat hisoblash"])
+      expect(first(question)).toBe("formula_vat");
+    expect(first("kurs farqi")).toBe("entry_fx");
+  });
+
+  it("is not led to an entry by the words of any calculation question", () => {
+    // "hisoblash" (to calculate) and "какой" are in the topics of some entries but name no subject.
+    expect(searchKnowledge("hisoblash")).toEqual([]);
+    expect(searchKnowledge("qanday hisoblanadi")).toEqual([]);
+    expect(searchKnowledge("какая погода завтра")).toEqual([]);
+  });
+
   it("finds nothing for a question it knows nothing about", () => {
     expect(searchKnowledge("какая погода завтра")).toEqual([]);
     expect(searchKnowledge("")).toEqual([]);

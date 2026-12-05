@@ -167,6 +167,7 @@ export const KNOWLEDGE: KnowledgeEntry[] = [
       "ндфл",
       "инпс",
       "oylik",
+      "maosh",
       "ish haqi",
       "jshds",
       "payroll",
@@ -715,12 +716,56 @@ export const KNOWLEDGE: KnowledgeEntry[] = [
   },
 ];
 
+/**
+ * Russian and Uzbek Cyrillic letters in Latin ones, so that "амортизация", "amortizatsiya" and "amortizasiya" are one
+ * word to the search whichever script a question or a topic is written in.
+ */
+const LATIN_OF: Record<string, string> = {
+  а: "a",
+  б: "b",
+  в: "v",
+  г: "g",
+  д: "d",
+  е: "e",
+  ё: "e",
+  ж: "j",
+  з: "z",
+  и: "i",
+  й: "y",
+  к: "k",
+  л: "l",
+  м: "m",
+  н: "n",
+  о: "o",
+  п: "p",
+  р: "r",
+  с: "s",
+  т: "t",
+  у: "u",
+  ф: "f",
+  х: "x",
+  ц: "ts",
+  ч: "ch",
+  ш: "sh",
+  щ: "sh",
+  ъ: "",
+  ы: "i",
+  ь: "",
+  э: "e",
+  ю: "yu",
+  я: "ya",
+  ў: "o",
+  қ: "q",
+  ғ: "g",
+  ҳ: "h",
+};
+
 const clean = (text: string) =>
   text
     .toLowerCase()
-    .replaceAll("ё", "е")
-    .replace(/[‘’`ʻʼ]/g, "'")
-    .replace(/[^\p{L}\p{N}'\s]/gu, " ");
+    .replace(/[‘’`ʻʼ']/g, "")
+    .replace(/[а-яёўқғҳ]/g, (c) => LATIN_OF[c] ?? c)
+    .replace(/[^\p{L}\p{N}\s]/gu, " ");
 
 /** The first letters stand for the word, so endings do not matter ("амортизация", "амортизации"). */
 const stemOf = (word: string) => (word.length > 5 ? word.slice(0, 5) : word);
@@ -730,25 +775,46 @@ const wordsOf = (text: string) =>
     .split(/\s+/)
     .filter((w) => w.length >= 2);
 
-const NOISE = new Set([
-  "как",
-  "что",
-  "это",
-  "для",
-  "при",
-  "или",
-  "the",
-  "and",
-  "how",
-  "what",
-  "for",
-  "with",
-  "qanday",
-  "nima",
-  "uchun",
-  "bilan",
-  "kerak",
-]);
+const NOISE = new Set(
+  [
+    "как",
+    "что",
+    "это",
+    "какой",
+    "какая",
+    "какое",
+    "какие",
+    "какую",
+    "каким",
+    "для",
+    "при",
+    "или",
+    "the",
+    "and",
+    "how",
+    "what",
+    "for",
+    "with",
+    "qanday",
+    "nima",
+    "uchun",
+    "bilan",
+    "kerak",
+    // Words of any question about a calculation: they name no subject, and a topic that has one ("qqs hisoblash") must
+    // not be found by them alone.
+    "hisoblash",
+    "hisoblanadi",
+    "hisoblang",
+    "hisobla",
+    "hisoblab",
+    "qilish",
+    "ayting",
+    "bering",
+    "menga",
+    "haqida",
+    "boyicha",
+  ].map(clean),
+);
 
 /** Edit distance with a swap of neighbours counted as one edit (a typo is usually one of the four). */
 function distance(a: string, b: string): number {
