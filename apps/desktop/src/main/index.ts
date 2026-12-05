@@ -159,8 +159,13 @@ void app.whenReady().then(async () => {
     renderPdf,
     traceLog: new TraceLog(join(app.getPath("userData"), "traced-chats.json")),
   });
-  // The questions already in the saved chats teach the engine too (a minute after start, in the background).
-  setTimeout(() => void assistant.backfillTraces().catch(() => undefined), 60_000).unref();
+  // The questions already in the saved chats teach the engine too: a minute after start and after each sign-in (a new
+  // server or account knows nothing yet), in the background, batch after batch until the chats are replayed.
+  const learnFromChats = () =>
+    void (async () => {
+      for (let round = 0; round < 10; round++) if ((await assistant.backfillTraces()).sent === 0) break;
+    })().catch(() => undefined);
+  setTimeout(learnFromChats, 60_000).unref();
   const updates = new UpdateService({
     updater: await updater(),
     emit: (state) => broadcast(CHANNELS.updateChanged, state),
@@ -191,6 +196,7 @@ void app.whenReady().then(async () => {
   powerMonitor.on("resume", () => remote.reconnect());
   powerMonitor.on("unlock-screen", () => remote.reconnect());
   const handlers = createHandlers({
+    onSignedIn: () => void setTimeout(learnFromChats, 5_000).unref(),
     remote,
     store,
     session,

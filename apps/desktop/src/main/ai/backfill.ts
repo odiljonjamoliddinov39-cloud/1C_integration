@@ -21,9 +21,9 @@ import { decodeTable } from "./toon.js";
 import { TraceBuilder } from "./trace.js";
 
 /**
- * How many messages of each chat were already turned into traces (live, or by a replay), and the server they were
- * sent to. What the engine learned lives on that server: on another one (a replaced server, a new database) the marks
- * mean nothing, so `adopt` clears them and the saved chats are replayed to the new one.
+ * How many messages of each chat were already turned into traces (live, or by a replay), and the destination (server
+ * and account) they were sent to. What the engine learned lives there: at another one (a replaced server, a new
+ * database, another account) the marks mean nothing, so `adopt` clears them and the saved chats are replayed.
  */
 export class TraceLog {
   private marks: Record<string, number> = {};
@@ -56,12 +56,15 @@ export class TraceLog {
     this.save();
   }
 
-  /** The traces go to this server from now on; true when the marks were of another one and are cleared. */
-  adopt(server: string): boolean {
-    const url = server.trim().replace(/\/+$/, "").toLowerCase();
-    if (this.server === url) return false;
+  /**
+   * The traces go to this destination (the server and the account on it) from now on; true when the marks were of
+   * another one and are cleared. The caller spells the destination the same way every time.
+   */
+  adopt(destination: string): boolean {
+    const target = destination.trim();
+    if (this.server === target) return false;
     const cleared = Object.keys(this.marks).length > 0;
-    this.server = url;
+    this.server = target;
     this.marks = {};
     this.save();
     return cleared;

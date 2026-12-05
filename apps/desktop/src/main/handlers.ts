@@ -42,6 +42,8 @@ import { type ResolvedInfobase, listRegisteredInfobases, resolveInfobaseFolder }
 import { type LocalStore, StoreError } from "./store.js";
 
 export interface HandlerDeps {
+  /** Called after a sign-in or a registration: the saved chats can teach the server this account is on. */
+  onSignedIn?: () => void;
   store: LocalStore;
   session: SessionService;
   connector: ConnectorRunner;
@@ -87,6 +89,7 @@ export function createHandlers({
   registerComConnector,
   didox,
   remote,
+  onSignedIn,
 }: HandlerDeps) {
   /** A failed check, as the connect dialog shows it. */
   const failedCheck = (code: string, message: string): ConnectionTestResult => ({
@@ -122,7 +125,10 @@ export function createHandlers({
       const input = SignInInput.safeParse(raw);
       if (!input.success) return invalid(input.error);
       const result = await session.signIn(input.data);
-      if (result.ok) void billing.refresh();
+      if (result.ok) {
+        void billing.refresh();
+        onSignedIn?.();
+      }
       return result;
     },
 
@@ -130,7 +136,10 @@ export function createHandlers({
       const input = RegisterAccountInput.safeParse(raw);
       if (!input.success) return invalid(input.error);
       const result = await session.register(input.data);
-      if (result.ok) void billing.refresh();
+      if (result.ok) {
+        void billing.refresh();
+        onSignedIn?.();
+      }
       return result;
     },
 
