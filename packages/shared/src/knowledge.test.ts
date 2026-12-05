@@ -54,6 +54,43 @@ describe("the knowledge base", () => {
     expect(searchKnowledge(question, 3).map((e) => e.id)).toContain(id);
   });
 
+  it("finds an entry whichever script, spelling or typo the question comes in", () => {
+    const first = (question: string) => searchKnowledge(question, 1)[0]?.id;
+    // Uzbek in Latin, Russian and Uzbek in Cyrillic, a typo or two: the same entry.
+    for (const question of [
+      "amortizatsiya qanday hisoblanadi",
+      "amartizatsya hisoblash",
+      "амортизация начисление",
+      "амартизация",
+      "eskirish hisoblash",
+    ])
+      expect(first(question)).toBe("entry_fixed_assets");
+    for (const question of ["maosh hisoblash", "zarplata qanday hisoblanadi", "ish haqi", "зарплата"])
+      expect(first(question)).toBe("entry_payroll");
+    for (const question of ["QQS qanday hisoblanadi", "ндс хисоблаш", "vat hisoblash"])
+      expect(first(question)).toBe("formula_vat");
+    expect(first("kurs farqi")).toBe("entry_fx");
+  });
+
+  it("is not led to an entry by the words of any calculation question", () => {
+    // Each of these words is in the topics of some entry but names no subject: alone, they find nothing.
+    for (const word of [
+      "hisoblash",
+      "hisoblashni",
+      "хисоблаш",
+      "ҳисоблаш",
+      "расчет",
+      "расчёт",
+      "какой",
+      "какая",
+      "qaysi",
+    ])
+      expect(searchKnowledge(word), word).toEqual([]);
+    // With a subject, the entry of the subject is found.
+    expect(searchKnowledge("qaysi hujjat 1c da kerak")[0]?.id).toBe("proc_1c_documents");
+    expect(searchKnowledge("расчет ндс")[0]?.id).toBe("formula_vat");
+  });
+
   it("finds nothing for a question it knows nothing about", () => {
     expect(searchKnowledge("какая погода завтра")).toEqual([]);
     expect(searchKnowledge("")).toEqual([]);
