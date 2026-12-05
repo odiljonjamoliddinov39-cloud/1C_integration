@@ -1,4 +1,4 @@
-import { mkdtempSync, readFileSync } from "node:fs";
+import { mkdtempSync, readFileSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 
@@ -146,6 +146,29 @@ describe("TraceLog", () => {
     expect(log.get("chat-1")).toBe(0);
     log.set("chat-1", 6);
     expect(new TraceLog(file).get("chat-1")).toBe(6);
-    expect(JSON.parse(readFileSync(file, "utf8"))).toEqual({ "chat-1": 6 });
+    expect(JSON.parse(readFileSync(file, "utf8"))).toEqual({ server: null, marks: { "chat-1": 6 } });
+  });
+
+  it("clears the marks when the traces go to another server, so the saved chats teach it again", () => {
+    const file = join(mkdtempSync(join(tmpdir(), "tracelog-")), "traced.json");
+    const log = new TraceLog(file);
+    log.adopt("https://1-2-3-4.sslip.io");
+    log.set("chat-1", 6);
+    // The same server (spelled differently) keeps what was learned; another one starts again, and it is remembered.
+    expect(log.adopt("https://1-2-3-4.sslip.io/")).toBe(false);
+    expect(log.get("chat-1")).toBe(6);
+    expect(new TraceLog(file).adopt("https://5-6-7-8.sslip.io")).toBe(true);
+    const again = new TraceLog(file);
+    expect(again.get("chat-1")).toBe(0);
+    expect(again.adopt("https://5-6-7-8.sslip.io")).toBe(false);
+  });
+
+  it("reads the first file format (the marks alone) and treats its server as unknown", () => {
+    const file = join(mkdtempSync(join(tmpdir(), "tracelog-")), "traced.json");
+    writeFileSync(file, JSON.stringify({ "chat-1": 6 }));
+    const log = new TraceLog(file);
+    expect(log.get("chat-1")).toBe(6);
+    expect(log.adopt("https://5-6-7-8.sslip.io")).toBe(true);
+    expect(log.get("chat-1")).toBe(0);
   });
 });
