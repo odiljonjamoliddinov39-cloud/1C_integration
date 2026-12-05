@@ -585,6 +585,9 @@ export class AssistantService {
   async backfillTraces(limit = 300): Promise<{ sent: number }> {
     const log = this.deps.traceLog;
     if (!log) return { sent: 0 };
+    // A new server (or a new database) knows nothing of what the old one learned: every chat is replayed to it.
+    const who = await this.deps.session.view();
+    if (who?.serverUrl) log.adopt(`${who.serverUrl.replace(/\/+$/, "")}|${who.email.toLowerCase()}`);
     if (!(await this.engine.policy()).learnTemplates) return { sent: 0 };
     let sent = 0;
     for (const company of this.deps.store.listCompanies()) {

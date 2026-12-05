@@ -1,4 +1,4 @@
-import { mkdtempSync, readFileSync } from "node:fs";
+import { mkdtempSync, readFileSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 
@@ -146,6 +146,34 @@ describe("TraceLog", () => {
     expect(log.get("chat-1")).toBe(0);
     log.set("chat-1", 6);
     expect(new TraceLog(file).get("chat-1")).toBe(6);
-    expect(JSON.parse(readFileSync(file, "utf8"))).toEqual({ "chat-1": 6 });
+    expect(JSON.parse(readFileSync(file, "utf8"))).toEqual({ server: null, marks: { "chat-1": 6 } });
+  });
+
+  it("clears the marks when the traces go to another server or account, so the saved chats teach it again", () => {
+    const file = join(mkdtempSync(join(tmpdir(), "tracelog-")), "traced.json");
+    const log = new TraceLog(file);
+    log.adopt("https://1-2-3-4.sslip.io|a@b.uz");
+    log.set("chat-1", 6);
+    // The same destination keeps what was learned, also after a restart; another server, or another account on it, starts again.
+    expect(log.adopt("https://1-2-3-4.sslip.io|a@b.uz")).toBe(false);
+    expect(log.get("chat-1")).toBe(6);
+    expect(new TraceLog(file).adopt("https://1-2-3-4.sslip.io|c@d.uz")).toBe(true);
+    const again = new TraceLog(file);
+    expect(again.get("chat-1")).toBe(0);
+    expect(again.adopt("https://1-2-3-4.sslip.io|c@d.uz")).toBe(false);
+    // The new destination is remembered with the marks set after it.
+    again.set("chat-1", 4);
+    const reloaded = new TraceLog(file);
+    expect(reloaded.adopt("https://1-2-3-4.sslip.io|c@d.uz")).toBe(false);
+    expect(reloaded.get("chat-1")).toBe(4);
+  });
+
+  it("reads the first file format (the marks alone) and treats its server as unknown", () => {
+    const file = join(mkdtempSync(join(tmpdir(), "tracelog-")), "traced.json");
+    writeFileSync(file, JSON.stringify({ "chat-1": 6 }));
+    const log = new TraceLog(file);
+    expect(log.get("chat-1")).toBe(6);
+    expect(log.adopt("https://5-6-7-8.sslip.io")).toBe(true);
+    expect(log.get("chat-1")).toBe(0);
   });
 });

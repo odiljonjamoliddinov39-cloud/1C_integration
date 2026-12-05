@@ -20,13 +20,27 @@ import type { ToolResult } from "../onec-jobs.js";
 import { decodeTable } from "./toon.js";
 import { TraceBuilder } from "./trace.js";
 
-/** How many messages of each chat were already turned into traces (live, or by a replay). */
+/**
+ * How many messages of each chat were already turned into traces (live, or by a replay), and the destination (server
+ * and account) they were sent to. What the engine learned lives there: at another one (a replaced server, a new
+ * database, another account) the marks mean nothing, so `adopt` clears them and the saved chats are replayed.
+ */
 export class TraceLog {
   private marks: Record<string, number> = {};
+  private server: string | null = null;
 
   constructor(private readonly file: string) {
     try {
-      if (existsSync(file)) this.marks = JSON.parse(readFileSync(file, "utf8")) as Record<string, number>;
+      if (existsSync(file)) {
+        const saved = JSON.parse(readFileSync(file, "utf8")) as Record<string, unknown>;
+        // The first format was the marks alone; a file with no server named is of an unknown one.
+        if (saved.marks && typeof saved.marks === "object") {
+          this.marks = saved.marks as Record<string, number>;
+          this.server = typeof saved.server === "string" ? saved.server : null;
+        } else {
+          this.marks = saved as Record<string, number>;
+        }
+      }
     } catch {
       this.marks = {};
     }
@@ -39,9 +53,27 @@ export class TraceLog {
   set(chatId: string, messages: number): void {
     if (this.marks[chatId] === messages) return;
     this.marks[chatId] = messages;
+    this.save();
+  }
+
+  /**
+   * The traces go to this destination (the server and the account on it) from now on; true when the marks were of
+   * another one and are cleared. The caller spells the destination the same way every time.
+   */
+  adopt(destination: string): boolean {
+    const target = destination.trim();
+    if (this.server === target) return false;
+    const cleared = Object.keys(this.marks).length > 0;
+    this.server = target;
+    this.marks = {};
+    this.save();
+    return cleared;
+  }
+
+  private save(): void {
     try {
       const tmp = `${this.file}.tmp`;
-      writeFileSync(tmp, JSON.stringify(this.marks));
+      writeFileSync(tmp, JSON.stringify({ server: this.server, marks: this.marks }));
       renameSync(tmp, this.file);
     } catch {
       /* a mark lost only means a chat is looked at again */
