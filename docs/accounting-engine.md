@@ -144,7 +144,18 @@ to the company, sales for those it issued; "sotuv" or "kirim" in the message nam
 neither, or the company's own to itself, to the model, is no request when said against ("kiritma", "не вводи"), and with a
 statement in the chat too needs the message to name the invoices or the statement.
 
-Not covered yet: pictures and PDFs inside archives, invoices in Uzbek (Cyrillic or Latin) pictures (the Russian model reads their
+**Inside archives** (.zip, .rar, and archives in archives) the same reading applies to every PDF with a text layer and every
+picture: an invoice that checks itself becomes a document of the chat (as Didox's own JSON does) and the model gets one summary of
+them all, not the files; a file that is no invoice, or does not check itself, is sent to the model as before. Up to 300 invoices
+are read out of the PDFs and pictures of one message, loose files and archives together (Didox's own JSON is cheap and not counted); a
+PDF or picture past that is not opened and is named as not read. Pictures in archives get a larger share of OCR than loose ones (40
+within 150 s all together; each attempt is held to the time left and charged for it, and the rest go to the model). A Stop ends the
+reading at once, in the middle of a picture too. The same invoice as a Didox JSON is one document, and the Didox one is kept (it has
+Didox's own id), whichever came first; the PDF copy with the same name as an XML is left out, as before, and one XML with one PDF of
+another name is taken for a pair only when that PDF is no invoice of its own. Before this, a PDF invoice inside an archive was replaced by the summary
+without becoming a document of the chat.
+
+Not covered yet: scanned PDFs (a PDF with no text layer: its pages are not turned into pictures here, so the model reads it), invoices in Uzbek (Cyrillic or Latin) pictures (the Russian model reads their
 letters badly, so they are refused by the unsure-word check and go to the model), forms whose table spans pages.
 
 ## The engine's own database (seeded), so the model is only the small part

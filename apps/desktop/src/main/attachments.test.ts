@@ -2,10 +2,12 @@ import { readFileSync } from "node:fs";
 import { join } from "node:path";
 import { crc32, deflateRawSync } from "node:zlib";
 
-import { describe, expect, it } from "vitest";
+import { describe, expect, it, vi } from "vitest";
 
 import { AttachmentError, decodeText, dropPages, minifyXml, readAttachments } from "./attachments.js";
+import { batchOf } from "./didox/document.js";
 import { makePdf } from "./gtd/make-pdf.js";
+import type { Ocr } from "./invoice/ocr.js";
 import { samplePages } from "./gtd/fixture.js";
 import { readTable } from "./tables.js";
 
@@ -531,4 +533,290 @@ describe("a customs declaration among the PDFs", () => {
     expect(read.gtd).toEqual([]);
     expect(read.blocks).toHaveLength(1);
   });
+});
+
+describe("invoices inside archives", () => {
+  /** An invoice page (Uzbek Latin, ASCII: the test PDFs are) with its own number. */
+  const page = (number: string, seller = "301234567", total = "224 000,00") => [
+    `Hisob-faktura No ${number} dan 15.03.2024`,
+    `Sotuvchi: ALFA ${seller} MChJ STIR ${seller}`,
+    "Xaridor: BETA SERVIS MChJ STIR 307654321",
+    "T/r Mahsulot nomi O'lchov birligi Miqdori Narxi Yetkazib berish qiymati QQS stavkasi QQS summasi Jami",
+    "1 Suv ichimlik dona 100 2 000,00 200 000,00 12 24 000,00 224 000,00",
+    `Jami 200 000,00 24 000,00 ${total}`,
+  ];
+  const pdfOf = (number: string) => makePdf([page(number)]);
+
+  it("are read by the program: documents of the chat, one summary for the model, no file sent", async () => {
+    const read = await readAttachments([
+      {
+        name: "fakturalar.zip",
+        data: zip([
+          { name: "1.pdf", data: pdfOf("101") },
+          { name: "papka/2.pdf", data: pdfOf("102") },
+          { name: "3.pdf", data: pdfOf("103") },
+        ]),
+      },
+    ]);
+    expect(read.didox.map((d) => d.number)).toEqual(["101", "102", "103"]);
+    expect(read.didox[1]?.fileName).toBe("fakturalar.zip/papka/2.pdf");
+    expect(read.didox.every((d) => d.issues.length === 0)).toBe(true);
+    // The note, and the one summary of all three; the files themselves are not sent.
+    expect(read.blocks).toHaveLength(2);
+    expect(noteOf(read.blocks[0])).toContain("3 Didox document(s) read by the program");
+    expect(JSON.stringify(read.blocks)).not.toContain("application/pdf");
+    expect(read.info).toEqual([expect.objectContaining({ name: "fakturalar.zip", kind: "archive" })]);
+  });
+
+  it("leave a PDF that is no invoice, or does not check itself, to the model as a file", async () => {
+    const broken = makePdf([page("104", "301234567", "999 999,00")]);
+    const read = await readAttachments([
+      {
+        name: "mix.zip",
+        data: zip([
+          { name: "ok.pdf", data: pdfOf("101") },
+          { name: "letter.pdf", data: makePdf([["Dear Sir", "Regards"]]) },
+          { name: "broken.pdf", data: broken },
+        ]),
+      },
+    ]);
+    expect(read.didox.map((d) => d.number)).toEqual(["101"]);
+    const files = read.blocks.filter(
+      (b) => b.type === "document" && (b as { source?: { type?: string } }).source?.type === "base64",
+    );
+    expect(files.map((b) => (b as { title?: string }).title)).toEqual([
+      "mix.zip/letter.pdf",
+      "mix.zip/broken.pdf",
+    ]);
+  });
+
+  it("are the same document as the Didox JSON of the one invoice, whichever is read", async () => {
+    const json = new TextEncoder().encode(
+      JSON.stringify({
+        facturaid: "didox-101",
+        facturadoc: { facturano: "101", facturadate: "2024-03-15" },
+        sellertin: "301234567",
+        seller: { name: "ALFA" },
+        buyertin: "307654321",
+        buyer: { name: "BETA" },
+        productlist: {
+          products: [
+            {
+              ordno: 1,
+              name: "Suv ichimlik",
+              count: 100,
+              summa: 2000,
+              deliverysum: 200000,
+              vatrate: 12,
+              vatsum: 24000,
+              deliverysumwithvat: 224000,
+            },
+          ],
+        },
+      }),
+    );
+    const read = await readAttachments([
+      {
+        name: "ikkisi.zip",
+        data: zip([
+          { name: "hujjat.json", data: json },
+          { name: "boshqa-nom.pdf", data: pdfOf("101") },
+        ]),
+      },
+    ]);
+    expect(read.didox).toHaveLength(2);
+    expect(batchOf(read.didox).postable).toHaveLength(1);
+  });
+
+  it("go through the same limits as the rest: many are read, a hundred scanned pictures are not all tried", async () => {
+    const lines = page("201");
+    let tried = 0;
+    const ocr: Ocr = async () => {
+      tried += 1;
+      return { lines, unsureWords: 0 };
+    };
+    // A PNG header of a page-sized picture, enough for the size check.
+    const png = new Uint8Array(40);
+    png.set([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a], 0);
+    new DataView(png.buffer).setUint32(16, 1600);
+    new DataView(png.buffer).setUint32(20, 1200);
+    const read = await readAttachments(
+      [
+        {
+          name: "scans.zip",
+          data: zip(Array.from({ length: 45 }, (_, i) => ({ name: `s${i}.png`, data: png, stored: true }))),
+        },
+      ],
+      undefined,
+      ocr,
+    );
+    expect(tried).toBe(40);
+    // The same invoice 40 times is one document in the batch; the other five pictures go to the model.
+    expect(read.didox).toHaveLength(40);
+    expect(batchOf(read.didox).postable).toHaveLength(1);
+    expect(read.blocks.filter((b) => b.type === "image")).toHaveLength(5);
+  });
+
+  it("the pictures of a message are tried within the time given to archives, the rest go to the model", async () => {
+    vi.useFakeTimers();
+    try {
+      let tried = 0;
+      const ocr: Ocr = async () => {
+        tried += 1;
+        vi.advanceTimersByTime(60_000);
+        return null;
+      };
+      const png = new Uint8Array(40);
+      png.set([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a], 0);
+      new DataView(png.buffer).setUint32(16, 1600);
+      new DataView(png.buffer).setUint32(20, 1200);
+      const read = await readAttachments(
+        [
+          {
+            name: "slow.zip",
+            data: zip(Array.from({ length: 6 }, (_, i) => ({ name: `s${i}.png`, data: png, stored: true }))),
+          },
+        ],
+        undefined,
+        ocr,
+      );
+      // 60 s each: after three (180 s) the 150 s of the archive's share is spent.
+      expect(tried).toBe(3);
+      expect(read.blocks.filter((b) => b.type === "image")).toHaveLength(6);
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
+  const png = () => {
+    const bytes = new Uint8Array(40);
+    bytes.set([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a], 0);
+    new DataView(bytes.buffer).setUint32(16, 1600);
+    new DataView(bytes.buffer).setUint32(20, 1200);
+    return bytes;
+  };
+
+  it("an OCR that hangs is let go after its time, and is charged for it: the share of the archive does not stretch", async () => {
+    vi.useFakeTimers();
+    try {
+      let started = 0;
+      const ocr: Ocr = () => {
+        started += 1;
+        return new Promise(() => undefined);
+      };
+      const reading = readAttachments(
+        [
+          {
+            name: "hang.zip",
+            data: zip(
+              Array.from({ length: 12 }, (_, i) => ({ name: `s${i}.png`, data: png(), stored: true })),
+            ),
+          },
+        ],
+        undefined,
+        ocr,
+      );
+      await vi.advanceTimersByTimeAsync(400_000);
+      const read = await reading;
+      // 35 s each: four of them, then 10 s of the 150 are left for a fifth; no sixth is started.
+      expect(started).toBe(5);
+      expect(read.blocks.filter((b) => b.type === "image")).toHaveLength(12);
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
+  it("Stop ends the reading at once, even in the middle of a picture", async () => {
+    const stop = new AbortController();
+    const ocr: Ocr = () => new Promise(() => undefined);
+    const reading = readAttachments(
+      [{ name: "p.zip", data: zip([{ name: "s.png", data: png(), stored: true }]) }],
+      undefined,
+      ocr,
+      stop.signal,
+    );
+    setTimeout(() => stop.abort(), 10);
+    await expect(reading).rejects.toMatchObject({ code: "AI_ABORTED" });
+    // Already stopped before it starts.
+    await expect(
+      readAttachments(
+        [{ name: "a.txt", data: new TextEncoder().encode("x") }],
+        undefined,
+        undefined,
+        stop.signal,
+      ),
+    ).rejects.toMatchObject({ code: "AI_ABORTED" });
+  });
+
+  it("a PDF beside one XML is its picture only when it is no invoice of its own", async () => {
+    const xml = new TextEncoder().encode("<doc>1</doc>");
+    // Same name: the picture of that XML, left out.
+    const same = await readAttachments([
+      {
+        name: "a.zip",
+        data: zip([
+          { name: "x.xml", data: xml },
+          { name: "x.pdf", data: pdfOf("301") },
+        ]),
+      },
+    ]);
+    expect(same.didox).toHaveLength(0);
+    // Other names, and it is an invoice that checks itself: read.
+    const other = await readAttachments([
+      {
+        name: "b.zip",
+        data: zip([
+          { name: "x.xml", data: xml },
+          { name: "y.pdf", data: pdfOf("302") },
+        ]),
+      },
+    ]);
+    expect(other.didox.map((d) => d.number)).toEqual(["302"]);
+    // Other names, and no invoice: taken for the picture of the XML, as before.
+    const picture = await readAttachments([
+      {
+        name: "c.zip",
+        data: zip([
+          { name: "x.xml", data: xml },
+          { name: "y.pdf", data: makePdf([["Dear Sir", "Regards"]]) },
+        ]),
+      },
+    ]);
+    expect(JSON.stringify(picture.blocks)).toContain("the XML of the same document is read instead");
+    expect(JSON.stringify(picture.blocks)).not.toContain("application/pdf");
+  });
+
+  it("the share of invoices is one for the whole message, and a file past it is not even opened", async () => {
+    const batch = (from: number, count: number) =>
+      Array.from({ length: count }, (_, i) => ({
+        name: `f${from + i}.pdf`,
+        data: pdfOf(String(5000 + from + i)),
+      }));
+    const read = await readAttachments([
+      { name: "one.zip", data: zip(batch(0, 180)) },
+      {
+        name: "two.zip",
+        data: zip([
+          ...batch(180, 140),
+          { name: "broken.pdf", data: new TextEncoder().encode("%PDF-1.4 junk") },
+        ]),
+      },
+    ]);
+    expect(read.didox).toHaveLength(300);
+    const said = JSON.stringify(read.blocks);
+    expect(said).toContain("(more than 300 invoices in one message)");
+    // The broken one came after the share was used: named as past it, not as unreadable.
+    expect(said).toContain("broken.pdf (more than 300 invoices in one message)");
+    expect(said).not.toContain("broken.pdf (could not be read)");
+  }, 120_000);
+
+  it("are limited in number: past three hundred, the rest are named as not read", async () => {
+    const files = Array.from({ length: 305 }, (_, i) => ({
+      name: `f${i}.pdf`,
+      data: pdfOf(String(1000 + i)),
+    }));
+    const read = await readAttachments([{ name: "many.zip", data: zip(files) }]);
+    expect(read.didox).toHaveLength(300);
+    expect(JSON.stringify(read.blocks)).toContain("more than 300 invoices in one message");
+  }, 120_000);
 });
