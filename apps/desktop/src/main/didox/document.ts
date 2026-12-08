@@ -320,7 +320,17 @@ export function batchOf(documents: DidoxDocument[]): DidoxBatch {
   for (const d of documents) {
     if (d.kind !== "invoice") continue;
     const same = invoices.get(base(d)) ?? [];
-    if (same.some((x) => sameDocument(x, d))) continue;
+    const twin = same.find((x) => sameDocument(x, d));
+    if (twin) {
+      // The same invoice twice. If one came from a file and the other from Didox, the Didox one is the document: it has Didox's
+      // own id, which is what makes a second entry of it a duplicate later.
+      if (twin.id.startsWith("scan:") && !d.id.startsWith("scan:")) {
+        if (twin.keySuffix) d.keySuffix = twin.keySuffix;
+        same[same.indexOf(twin)] = d;
+        postable[postable.indexOf(twin)] = d;
+      }
+      continue;
+    }
     // The second document of a number carries its date in its key.
     if (same.length > 0) {
       const taken = new Set(same.map((x) => x.keySuffix ?? ""));

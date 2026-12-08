@@ -688,6 +688,128 @@ describe("invoices inside archives", () => {
     }
   });
 
+  const png = () => {
+    const bytes = new Uint8Array(40);
+    bytes.set([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a], 0);
+    new DataView(bytes.buffer).setUint32(16, 1600);
+    new DataView(bytes.buffer).setUint32(20, 1200);
+    return bytes;
+  };
+
+  it("an OCR that hangs is let go after its time, and is charged for it: the share of the archive does not stretch", async () => {
+    vi.useFakeTimers();
+    try {
+      let started = 0;
+      const ocr: Ocr = () => {
+        started += 1;
+        return new Promise(() => undefined);
+      };
+      const reading = readAttachments(
+        [
+          {
+            name: "hang.zip",
+            data: zip(
+              Array.from({ length: 12 }, (_, i) => ({ name: `s${i}.png`, data: png(), stored: true })),
+            ),
+          },
+        ],
+        undefined,
+        ocr,
+      );
+      await vi.advanceTimersByTimeAsync(400_000);
+      const read = await reading;
+      // 35 s each: four of them, then 10 s of the 150 are left for a fifth; no sixth is started.
+      expect(started).toBe(5);
+      expect(read.blocks.filter((b) => b.type === "image")).toHaveLength(12);
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
+  it("Stop ends the reading at once, even in the middle of a picture", async () => {
+    const stop = new AbortController();
+    const ocr: Ocr = () => new Promise(() => undefined);
+    const reading = readAttachments(
+      [{ name: "p.zip", data: zip([{ name: "s.png", data: png(), stored: true }]) }],
+      undefined,
+      ocr,
+      stop.signal,
+    );
+    setTimeout(() => stop.abort(), 10);
+    await expect(reading).rejects.toMatchObject({ code: "AI_ABORTED" });
+    // Already stopped before it starts.
+    await expect(
+      readAttachments(
+        [{ name: "a.txt", data: new TextEncoder().encode("x") }],
+        undefined,
+        undefined,
+        stop.signal,
+      ),
+    ).rejects.toMatchObject({ code: "AI_ABORTED" });
+  });
+
+  it("a PDF beside one XML is its picture only when it is no invoice of its own", async () => {
+    const xml = new TextEncoder().encode("<doc>1</doc>");
+    // Same name: the picture of that XML, left out.
+    const same = await readAttachments([
+      {
+        name: "a.zip",
+        data: zip([
+          { name: "x.xml", data: xml },
+          { name: "x.pdf", data: pdfOf("301") },
+        ]),
+      },
+    ]);
+    expect(same.didox).toHaveLength(0);
+    // Other names, and it is an invoice that checks itself: read.
+    const other = await readAttachments([
+      {
+        name: "b.zip",
+        data: zip([
+          { name: "x.xml", data: xml },
+          { name: "y.pdf", data: pdfOf("302") },
+        ]),
+      },
+    ]);
+    expect(other.didox.map((d) => d.number)).toEqual(["302"]);
+    // Other names, and no invoice: taken for the picture of the XML, as before.
+    const picture = await readAttachments([
+      {
+        name: "c.zip",
+        data: zip([
+          { name: "x.xml", data: xml },
+          { name: "y.pdf", data: makePdf([["Dear Sir", "Regards"]]) },
+        ]),
+      },
+    ]);
+    expect(JSON.stringify(picture.blocks)).toContain("the XML of the same document is read instead");
+    expect(JSON.stringify(picture.blocks)).not.toContain("application/pdf");
+  });
+
+  it("the share of invoices is one for the whole message, and a file past it is not even opened", async () => {
+    const batch = (from: number, count: number) =>
+      Array.from({ length: count }, (_, i) => ({
+        name: `f${from + i}.pdf`,
+        data: pdfOf(String(5000 + from + i)),
+      }));
+    const read = await readAttachments([
+      { name: "one.zip", data: zip(batch(0, 180)) },
+      {
+        name: "two.zip",
+        data: zip([
+          ...batch(180, 140),
+          { name: "broken.pdf", data: new TextEncoder().encode("%PDF-1.4 junk") },
+        ]),
+      },
+    ]);
+    expect(read.didox).toHaveLength(300);
+    const said = JSON.stringify(read.blocks);
+    expect(said).toContain("(more than 300 invoices in one message)");
+    // The broken one came after the share was used: named as past it, not as unreadable.
+    expect(said).toContain("broken.pdf (more than 300 invoices in one message)");
+    expect(said).not.toContain("broken.pdf (could not be read)");
+  }, 120_000);
+
   it("are limited in number: past three hundred, the rest are named as not read", async () => {
     const files = Array.from({ length: 305 }, (_, i) => ({
       name: `f${i}.pdf`,

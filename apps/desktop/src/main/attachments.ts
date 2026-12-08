@@ -59,7 +59,7 @@ export type ShrinkImage = (data: Uint8Array, maxSide: number) => Uint8Array | nu
 
 export class AttachmentError extends Error {
   constructor(
-    readonly code: "FILE_TYPE" | "FILE_TOO_LARGE" | "FILE_UNREADABLE",
+    readonly code: "FILE_TYPE" | "FILE_TOO_LARGE" | "FILE_UNREADABLE" | "AI_ABORTED",
     message: string,
   ) {
     super(message);
@@ -83,6 +83,7 @@ export async function readAttachments(
   files: AssistantFile[],
   shrink?: ShrinkImage,
   ocr?: Ocr,
+  signal?: AbortSignal,
 ): Promise<ReadAttachments> {
   const blocks: AiContentBlock[] = [];
   const info: AttachmentInfo[] = [];
@@ -90,12 +91,13 @@ export async function readAttachments(
   const didox: DidoxDocument[] = [];
   const bank: BankStatement[] = [];
   const gtd: GtdFile[] = [];
-  const budget: Budget = { sent: 0 };
+  const budget: Budget = { sent: 0, invoices: 0, signal };
   // Reading a picture takes seconds: the first few loose pictures of a message are tried as invoices, the rest go to the model as
   // they are. The pictures in archives have a larger share, with a time limit.
-  const tried = ocr && limited(ocr, OCR_PICTURES_PER_MESSAGE, Number.POSITIVE_INFINITY);
-  const triedInArchives = ocr && limited(ocr, OCR_PICTURES_IN_ARCHIVES, OCR_TIME_IN_ARCHIVES_MS);
+  const tried = ocr && limited(ocr, OCR_PICTURES_PER_MESSAGE, Number.POSITIVE_INFINITY, signal);
+  const triedInArchives = ocr && limited(ocr, OCR_PICTURES_IN_ARCHIVES, OCR_TIME_IN_ARCHIVES_MS, signal);
   for (const file of files) {
+    if (signal?.aborted) throw new AttachmentError("AI_ABORTED", "Stopped");
     if (isArchiveName(file.name)) {
       const archive = await readArchive(file, budget, shrink, triedInArchives);
       blocks.push(...archive.blocks);
@@ -115,7 +117,11 @@ export async function readAttachments(
     }
     info.push({ name: file.name, kind: read.kind, size: file.data.byteLength });
     if (read.table) tables.push(read.table);
-    if (read.didox) didox.push(read.didox);
+    if (read.didox) {
+      didox.push(read.didox);
+      // An invoice the program read from a PDF or a picture is counted against the message's share (archives have the rest).
+      if (read.kind === "pdf" || read.kind === "image") budget.invoices += 1;
+    }
     if (read.bank) bank.push(read.bank);
   }
   return { blocks, info, tables, didox, bank, gtd };
@@ -244,6 +250,10 @@ const extensionOf = (name: string) => name.toLowerCase().match(/\.[a-z0-9]+$/)?.
  */
 interface Budget {
   sent: number;
+  /** Invoices the program has read out of PDFs and pictures in this message, loose and in archives alike. */
+  invoices: number;
+  /** The user pressed Stop: the reading ends at once. */
+  signal?: AbortSignal | undefined;
 }
 const MAX_PAGES_CHARS = 14_000_000;
 
@@ -283,7 +293,7 @@ function didoxFromJson(text: string): DidoxDocument | null {
   }
 }
 
-/** The most the program waits for a picture to be read before the model is given the picture instead. */
+/** The most the program waits for one picture to be read before the model is given the picture instead. */
 const OCR_TIMEOUT_MS = 35_000;
 /** How many loose pictures of one message are tried as invoices. */
 const OCR_PICTURES_PER_MESSAGE = 3;
@@ -292,17 +302,33 @@ const OCR_PICTURES_IN_ARCHIVES = 40;
 const OCR_TIME_IN_ARCHIVES_MS = 150_000;
 /** Invoices the program reads out of archives in one message (they cost no model step). */
 const MAX_ARCHIVE_INVOICES = 300;
+const IMAGE_EXTENSIONS = new Set([".png", ".jpg", ".jpeg", ".gif", ".webp"]);
 
-/** The OCR given to a group of pictures: at most so many of them, and so much time all together; the rest go to the model. */
-function limited(ocr: Ocr, pictures: number, ms: number): Ocr {
+/**
+ * The OCR given to a group of pictures: at most so many of them, and so much time all together (each attempt is held to what is
+ * left, and what it took is charged whether it finished or not); the rest go to the model. A Stop ends it at once.
+ */
+function limited(ocr: Ocr, pictures: number, ms: number, signal?: AbortSignal): Ocr {
   let left = pictures;
   let spent = 0;
   return async (image) => {
-    if (left-- <= 0 || spent >= ms) return null;
+    if (signal?.aborted) throw new AttachmentError("AI_ABORTED", "Stopped");
+    const remaining = ms - spent;
+    if (left-- <= 0 || remaining <= 0) return null;
     const started = Date.now();
+    let timer: ReturnType<typeof setTimeout> | undefined;
+    const give = new Promise<null>((resolve) => {
+      timer = setTimeout(() => resolve(null), Math.min(remaining, OCR_TIMEOUT_MS));
+    });
+    const stopped = new Promise<never>((_, reject) => {
+      signal?.addEventListener("abort", () => reject(new AttachmentError("AI_ABORTED", "Stopped")), {
+        once: true,
+      });
+    });
     try {
-      return await ocr(image);
+      return await Promise.race([ocr(image), give, stopped]);
     } finally {
+      clearTimeout(timer);
       spent += Date.now() - started;
     }
   };
@@ -310,15 +336,13 @@ function limited(ocr: Ocr, pictures: number, ms: number): Ocr {
 
 async function invoiceFromPicture(data: Uint8Array, name: string, ocr: Ocr): Promise<DidoxDocument | null> {
   try {
-    const read = await Promise.race([
-      ocr(data),
-      new Promise<null>((resolve) => setTimeout(() => resolve(null), OCR_TIMEOUT_MS).unref()),
-    ]);
+    const read = await ocr(data);
     if (!read) return null;
     const got = readInvoice(read.lines, "ocr", name, read.unsureWords);
     return got.ok ? got.document : null;
-  } catch {
-    // Reading is an extra: whatever goes wrong, the model gets the picture as before.
+  } catch (error) {
+    // A Stop is the user's answer; any other failure is only the extra not working: the model gets the picture as before.
+    if (error instanceof AttachmentError) throw error;
     return null;
   }
 }
@@ -350,8 +374,6 @@ interface Walk {
   read: string[];
   /** Didox documents, read by the program: they go as one summary, not as files. */
   didox: DidoxDocument[];
-  /** How many of those the program read out of files (PDFs and pictures) rather than out of Didox's JSON. */
-  invoices: number;
   /** Pictures, signatures and notes that come with Didox documents and are not sent. */
   leftOut: number;
   skipped: string[];
@@ -380,7 +402,6 @@ async function readArchive(
     gtd: [],
     read: [],
     didox: [],
-    invoices: 0,
     leftOut: 0,
     skipped: [],
     total: 0,
@@ -463,6 +484,7 @@ async function walkArchive(
     xmlStems.has(stem(entryName)) || (xml.length === 1 && pdf.length === 1);
 
   for (const entry of entries) {
+    if (walk.budget.signal?.aborted) throw new AttachmentError("AI_ABORTED", "Stopped");
     if (entry.directory || isNoise(entry.name)) continue;
     const path = `${inside}${entry.name}`;
     const extension = extensionOf(entry.name);
@@ -481,7 +503,11 @@ async function walkArchive(
         continue;
       }
     }
-    if (extension === ".pdf" && pictureOfXml(entry.name)) {
+    // The PDF of a document that comes as XML too is only its picture. A name that says so settles it; one XML and one PDF with other
+    // names are taken for a pair only when the PDF is no invoice of its own (it is tried below).
+    const sameStem = xmlStems.has(stem(entry.name));
+    const maybePicture = extension === ".pdf" && !sameStem && pictureOfXml(entry.name);
+    if (extension === ".pdf" && sameStem) {
       walk.supported += 1;
       walk.skipped.push(`${path} (the XML of the same document is read instead)`);
       continue;
@@ -496,6 +522,15 @@ async function walkArchive(
       continue;
     }
     if (!nested) walk.supported += 1;
+    // Past the share of invoices a message may have, a PDF or a picture is not even opened (it could only be one).
+    if (
+      !nested &&
+      (extension === ".pdf" || IMAGE_EXTENSIONS.has(extension)) &&
+      walk.budget.invoices >= MAX_ARCHIVE_INVOICES
+    ) {
+      walk.skipped.push(`${path} (more than ${MAX_ARCHIVE_INVOICES} invoices in one message)`);
+      continue;
+    }
     if (entry.size > ATTACHMENT_FILE_BYTES) {
       walk.skipped.push(`${path} (larger than 10 MB)`);
       continue;
@@ -515,12 +550,12 @@ async function walkArchive(
       // An invoice the program read (a PDF with a text layer, or a picture): it is one of the archive's documents, as Didox's own
       // JSON is, and the model gets the summary of all of them once, not the file.
       if (file.didox) {
-        if (walk.invoices >= MAX_ARCHIVE_INVOICES) {
-          walk.skipped.push(`${path} (more than ${MAX_ARCHIVE_INVOICES} invoices in one message)`);
-          continue;
-        }
-        walk.invoices += 1;
+        walk.budget.invoices += 1;
         walk.didox.push(file.didox);
+        continue;
+      }
+      if (maybePicture) {
+        walk.skipped.push(`${path} (the XML of the same document is read instead)`);
         continue;
       }
       const pages = pagesSize(file.block);
@@ -537,6 +572,8 @@ async function walkArchive(
       if (file.table) walk.tables.push(file.table);
       walk.read.push(path);
     } catch (error) {
+      // A Stop is not a file that could not be read: it ends the whole reading.
+      if (error instanceof AttachmentError && error.code === "AI_ABORTED") throw error;
       const why =
         error instanceof ZipError && error.reason === "ENCRYPTED"
           ? "password-protected"

@@ -466,7 +466,7 @@ export class AssistantService {
     };
     let attached;
     try {
-      attached = await readAttachments(files, this.deps.shrinkImage, this.deps.ocr);
+      attached = await readAttachments(files, this.deps.shrinkImage, this.deps.ocr, abort.signal);
     } catch (e) {
       release();
       if (e instanceof AttachmentError) return this.fail(notify, e.code, e.message);

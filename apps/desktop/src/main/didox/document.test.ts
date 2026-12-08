@@ -381,6 +381,22 @@ describe("batchOf and describeBatch", () => {
     expect(batchOf([fromDidox, other]).postable).toHaveLength(2);
   });
 
+  it("keeps the Didox document, with its own id, when the same invoice read from a file came first", () => {
+    const fromFile = parseDidoxDocument(noVat("24", "100"))!;
+    fromFile.id = "scan:abc";
+    fromFile.fileName = "faktura.pdf";
+    const fromDidox = parseDidoxDocument(noVat("24", "100"))!;
+    fromDidox.id = "didox-24";
+    for (const order of [
+      [fromFile, fromDidox],
+      [fromDidox, fromFile],
+    ]) {
+      const kept = batchOf(order).postable;
+      expect(kept).toHaveLength(1);
+      expect(kept[0]?.id).toBe("didox-24");
+    }
+  });
+
   it("gives every document of one seller's number its own key, however many there are", () => {
     const docs = ["100", "200", "300"].map((total, i) => {
       const d = parseDidoxDocument(noVat("24", total))!;
