@@ -151,12 +151,12 @@ export class AiProxy {
     input: AiChatInput,
     send: (event: AiEvent) => void,
     signal: AbortSignal,
-    model: BetaMessageStreamParams["model"],
   ): Promise<void> {
     if (!this.model)
       return send({ type: "error", code: "AI_NOT_CONFIGURED", message: "No AI on the server" });
     const params: BetaMessageStreamParams = {
-      model,
+      // The small model whatever the policy's reasoner is: a decision must stay cheaper than the work it saves.
+      model: this.config.AI_ROUTER_MODEL,
       max_tokens: 400,
       system: ROUTE_PROMPT,
       tools: [ROUTE_TOOL],
@@ -172,6 +172,7 @@ export class AiProxy {
       if (isProviderBilling(error)) await this.raiseAlert("AI_PROVIDER_BILLING", errorText(error));
       return send(toErrorEvent(error));
     }
+    if (this.alert !== null) await this.clearAlert();
     send({
       type: "message",
       content: message.content as unknown as Extract<AiEvent, { type: "message" }>["content"],
@@ -212,7 +213,7 @@ export class AiProxy {
       return send({ type: "error", code: "AI_NOT_CONFIGURED", message: "No AI on the server" });
     const { policy } = admission;
     for (const warning of admission.warnings) send({ type: "warning", ...warning });
-    if (input.kind === "route") return this.routeTurn(who, input, send, signal, policy.reasonerModel);
+    if (input.kind === "route") return this.routeTurn(who, input, send, signal);
     // Only the tools this app version can run: an older app gets the read tools and is told to update.
     const offered = new Set<string>(input.tools ?? LEGACY_AI_TOOLS);
     const tools = TOOLS.filter((tool) => offered.has(tool.name));

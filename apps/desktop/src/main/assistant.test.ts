@@ -6227,11 +6227,12 @@ describe("the small model names the job, the program does it", () => {
       match: /РеализацияТоваровУслуг\.Товары/,
       answer: (input) => {
         asked.push(input.params);
+        expect(input.query).toContain("Организация.ИНН = &Орг");
         return {
           columns: [],
           rows: [
-            ["Булут 0.5", "Напитки", 100, 1_200_000, 144_000],
-            ["Био салфетки", "", 40, 200_000, 24_000],
+            ["Булут 0.5", "Напитки", "шт", "UZS", 100, 1_200_000, 144_000],
+            ["Био салфетки", "", "шт", "UZS", 40, 200_000, 24_000],
           ],
           truncated: false,
         };
@@ -6245,10 +6246,11 @@ describe("the small model names the job, the program does it", () => {
     expect(t.proxy.requests[0]?.kind).toBe("route");
     expect(t.proxy.requests[0]?.tools).toBeUndefined();
     expect(JSON.stringify(t.proxy.requests[0]?.messages)).toContain("tushgan pullar");
-    expect(asked[0]).toEqual({ Нач: "2024-01-01T00:00:00", Кон: "2024-12-31T23:59:59" });
+    expect(asked[0]).toMatchObject({ Нач: "2024-01-01T00:00:00", Кон: "2024-12-31T23:59:59" });
+    expect(asked[0]).toHaveProperty("Орг", t.store.company(t.company.id).inn);
     const said = lastChat(t);
-    expect(said).toContain("bulut: miqdor 100, summa 1 200 000");
-    expect(said).toContain("bio salfetka: miqdor 40, summa 200 000");
+    expect(said).toContain("bulut: miqdor 100 шт, summa 1 200 000 UZS");
+    expect(said).toContain("bio salfetka: miqdor 40 шт, summa 200 000 UZS");
     expect(t.store.operations(t.company.id)[0]).toMatchObject({
       status: "done",
       steps: [{ function: "run_query", decision: "rule" }],

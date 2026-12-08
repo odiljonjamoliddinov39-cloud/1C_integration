@@ -21,7 +21,15 @@ import { buildApp } from "./app.js";
 import { loadConfig } from "./config.js";
 import { seedTemplates } from "./ai/seed.js";
 import { createDb, runMigrations } from "./db/client.js";
-import { aiBudgets, aiPolicies, aiTraces, aiUsage, plans, subscriptions } from "./db/schema.js";
+import {
+  aiBudgets,
+  aiPolicies,
+  aiTraces,
+  aiUsage,
+  plans,
+  subscriptions,
+  usageCounters,
+} from "./db/schema.js";
 import { effectiveStatus } from "./service.js";
 
 // Needs PostgreSQL (CI starts one). Each run gets a fresh database.
@@ -318,13 +326,21 @@ describe.skipIf(!available)("control system API", () => {
   it("names the job of a message with the small model, one forced tool, and charges no question of the plan", async () => {
     const { accessToken } = (await post("/v1/auth/register", account)).json();
     aiCalls.length = 0;
+    const questions = async () =>
+      (await db.db.select().from(usageCounters)).reduce((sum, c) => sum + c.aiQuestions, 0);
+    const questionsBefore = await questions();
     const before = await db.db.select().from(aiUsage);
     const res = await post(
       "/v1/ai/chat",
       {
         company: "X",
         kind: "route",
-        messages: [{ role: "user", content: "Today: 2026-12-08\nMessage: bulut bo'yicha sotuv" }],
+        // Earlier turns of a chat are not sent to the router: only the last message is.
+        messages: [
+          { role: "user", content: "Earlier question" },
+          { role: "assistant", content: "Earlier answer" },
+          { role: "user", content: "Today: 2026-12-08\nMessage: bulut bo'yicha sotuv" },
+        ],
       },
       accessToken,
     );
@@ -335,18 +351,29 @@ describe.skipIf(!available)("control system API", () => {
       .map((line) => AiEvent.parse(JSON.parse(line)));
     expect(events.at(-1)).toMatchObject({ type: "message" });
     const params = aiCalls[0]!;
-    // The policy's small model, the short prompt, the one tool, forced; no thinking, no cache, no history.
+    // The router's own small model (not the policy's reasoner), the short prompt, the one tool, forced; no thinking, no history.
     expect(params.model).toBe("claude-haiku-4-5");
     expect(params.tools?.map((t) => ("name" in t ? t.name : ""))).toEqual(["route"]);
     expect(params.tool_choice).toEqual({ type: "tool", name: "route" });
     expect(params.thinking).toBeUndefined();
     expect(params.max_tokens).toBeLessThanOrEqual(400);
+    expect(params.messages).toEqual([
+      { role: "user", content: "Today: 2026-12-08\nMessage: bulut bo'yicha sotuv" },
+    ]);
     expect(JSON.stringify(params.system)).toContain("route tool");
     expect(JSON.stringify(params.system).length).toBeLessThan(4000);
-    // Its cost is written as its own feature; the plan's count of questions is untouched.
+    // Its cost is written as its own feature (and counts against the dollar budget); the plan's questions are untouched.
     const rows = (await db.db.select().from(aiUsage)).slice(before.length);
     expect(rows).toHaveLength(1);
     expect(rows[0]).toMatchObject({ feature: "route", firstStep: false });
+    expect(await questions()).toBe(questionsBefore);
+    // A real question still counts, so the check above could fail.
+    await post(
+      "/v1/ai/chat",
+      { company: "X", tools: CHAT_TOOLS, messages: [{ role: "user", content: "5110?" }] },
+      accessToken,
+    );
+    expect(await questions()).toBe(questionsBefore + 1);
   });
 
   it("passes attached files to the model, inline only", async () => {

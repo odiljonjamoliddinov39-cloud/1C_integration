@@ -874,11 +874,16 @@ export class AssistantService {
       case "item_sales": {
         emit({ type: "tool", name: "item_sales", detail: task.terms.join(", ") });
         const connection = this.deps.store.connection(chat.companyId);
+        // Only this company's sales: the base may hold several organizations.
+        const company = this.deps.store.company(chat.companyId);
         const result = await readItemSales(
           (query, params) =>
             this.deps.connector.tool(connection, "run_query", { query, params, limit: REPORT_ROW_LIMIT }),
           task.terms,
           { from: task.from, to: task.to },
+          company.inn?.trim()
+            ? { by: "inn", value: company.inn.trim() }
+            : { by: "name", value: company.name },
         );
         return done(result, (data) => itemSalesText(data as Parameters<typeof itemSalesText>[0], lang));
       }

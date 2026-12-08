@@ -306,9 +306,21 @@ describe("the job the router named, checked", () => {
     ).toBeNull();
     expect(
       taskFromRoute({ task: "report", report: "balance", from: "2025-13-45", to: "2025-14-01" }, here),
+    ).toBeNull();
+  });
+
+  it("takes only real calendar days: February 31st is no date", () => {
+    expect(
+      taskFromRoute({ task: "report", report: "balance", from: "2025-02-31", to: "2025-03-31" }, here),
+    ).toBeNull();
+    expect(
+      taskFromRoute({ task: "report", report: "balance", from: "2024-02-29", to: "2024-03-31" }, here),
     ).toMatchObject({
-      from: "2026-01-01",
+      from: "2024-02-29",
     });
+    expect(
+      taskFromRoute({ task: "report", report: "balance", from: "2025-02-29", to: "2025-03-31" }, here),
+    ).toBeNull();
   });
 
   it("writes only when the message asked to enter, and the statement is there", () => {

@@ -271,9 +271,20 @@ export function taskFromRoute(
 ): EngineTask | null {
   const today = todayOf(ctx.today);
   const year = today.slice(0, 4);
-  const valid = (d: string | undefined) => d !== undefined && !Number.isNaN(Date.parse(d)) && d.length === 10;
-  let from = valid(decision.from) ? decision.from : undefined;
-  let to = valid(decision.to) ? decision.to : undefined;
+  // A real calendar day: "2025-02-31" would be taken by Date.parse as March 3rd.
+  const valid = (d: string | undefined) =>
+    d !== undefined &&
+    /^\d{4}-\d{2}-\d{2}$/.test(d) &&
+    !Number.isNaN(Date.parse(`${d}T00:00:00Z`)) &&
+    new Date(`${d}T00:00:00Z`).toISOString().slice(0, 10) === d;
+  // A date that is not a real day makes the whole decision doubtful: the large model settles the period.
+  if (
+    (decision.from !== undefined && !valid(decision.from)) ||
+    (decision.to !== undefined && !valid(decision.to))
+  )
+    return null;
+  let from = decision.from;
+  let to = decision.to;
   if (from && !to) to = today;
   if (to && !from) from = `${to.slice(0, 4)}-01-01`;
   if (from && to && from > to) return null;
