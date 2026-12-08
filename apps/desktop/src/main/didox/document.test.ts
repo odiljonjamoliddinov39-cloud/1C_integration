@@ -369,6 +369,29 @@ describe("batchOf and describeBatch", () => {
       },
     ]);
 
+  it("takes an invoice read from a file for the Didox one of the same seller, number, day and total", () => {
+    const fromDidox = parseDidoxDocument(noVat("24", "100"))!;
+    fromDidox.id = "didox-24";
+    const fromFile = parseDidoxDocument(noVat("24", "100"))!;
+    fromFile.id = "scan:abc";
+    expect(batchOf([fromDidox, fromFile]).postable).toHaveLength(1);
+    // The same number and day but another total is another document, and both stay.
+    const other = parseDidoxDocument(noVat("24", "250"))!;
+    other.id = "scan:def";
+    expect(batchOf([fromDidox, other]).postable).toHaveLength(2);
+  });
+
+  it("gives every document of one seller's number its own key, however many there are", () => {
+    const docs = ["100", "200", "300"].map((total, i) => {
+      const d = parseDidoxDocument(noVat("24", total))!;
+      d.id = `scan:${i}`;
+      return d;
+    });
+    const keys = batchOf(docs).postable.map((d) => didoxKey(d));
+    expect(new Set(keys).size).toBe(3);
+    expect(batchOf(docs).postable.map((d) => didoxKey(d))).toEqual(keys);
+  });
+
   it("leaves out an act that repeats its invoice, and an invoice sent twice", () => {
     const docs = [noVat("24", "100"), noVat("24", "100"), act("24", "100"), act("25", "50")].map((j) =>
       parseDidoxDocument(j)!,

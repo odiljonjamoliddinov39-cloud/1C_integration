@@ -14,6 +14,7 @@ import { type DidoxDocument, batchOf, describeBatch, parseDidoxDocument } from "
 import { type BankStatement, describeBankStatement, parseBankStatement } from "./bank/statement.js";
 import { type GtdFile, gtdNote, isDeclaration, readPages } from "./gtd/pages.js";
 import { readPdfPages } from "./gtd/pdf-text.js";
+import { couldBeAPage } from "./invoice/image.js";
 import type { Ocr } from "./invoice/ocr.js";
 import { readInvoice } from "./invoice/read.js";
 import { type TableFile, cellText, describeTable, parseCsv } from "./tables.js";
@@ -90,6 +91,9 @@ export async function readAttachments(
   const bank: BankStatement[] = [];
   const gtd: GtdFile[] = [];
   const budget: Budget = { sent: 0 };
+  // Reading a picture takes seconds: the first few pictures of a message are tried as invoices, the rest go to the model as they are.
+  let triesLeft = OCR_PICTURES_PER_MESSAGE;
+  const tried: Ocr | undefined = ocr && (async (image) => (triesLeft-- > 0 ? ocr(image) : null));
   for (const file of files) {
     if (isArchiveName(file.name)) {
       const archive = await readArchive(file, budget, shrink);
@@ -101,7 +105,7 @@ export async function readAttachments(
       gtd.push(...archive.gtd);
       continue;
     }
-    const read = await readOne(file, shrink, ocr);
+    const read = await readOne(file, shrink, tried);
     budget.sent += pagesSize(read.block);
     blocks.push(read.block);
     if (read.gtd) {
@@ -132,7 +136,7 @@ async function readOne(
   const image = imageType(data);
   if (image) {
     // An invoice photographed or scanned: read by the program when it checks itself; else the model reads the picture.
-    const doc = ocr ? await invoiceFromPicture(data, name, ocr) : null;
+    const doc = ocr && couldBeAPage(data) ? await invoiceFromPicture(data, name, ocr) : null;
     if (doc) return { block: didoxBlock(name, [doc]), kind: "image", didox: doc };
     return { block: imageBlock(data, image, shrink, name), kind: "image" };
   }
@@ -279,7 +283,9 @@ function didoxFromJson(text: string): DidoxDocument | null {
 }
 
 /** The most the program waits for a picture to be read before the model is given the picture instead. */
-const OCR_TIMEOUT_MS = 45_000;
+const OCR_TIMEOUT_MS = 35_000;
+/** How many pictures of one message are tried as invoices. */
+const OCR_PICTURES_PER_MESSAGE = 3;
 
 async function invoiceFromPicture(data: Uint8Array, name: string, ocr: Ocr): Promise<DidoxDocument | null> {
   try {

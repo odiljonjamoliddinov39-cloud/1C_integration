@@ -133,6 +133,17 @@ company become receipts and received invoices (`propose_didox_invoices`), the on
 (`propose_didox_sales`), each on its card; a document that is neither the company's receipt nor its sale (another company's, or an
 INN misread) leaves the message to the model. A message that names a period of Didox ("Didox 2024 kirit") still reads Didox itself.
 
+Care taken so that an accepted read cannot lose or double an invoice: a file with more than one invoice (or the same one on every
+page) is not read at all; a picture whose unit is missing or unclear goes to the model (the unit must be a cell of its own where
+the text keeps columns, so a name ending in "л" is not taken for the unit); every word with a letter that OCR is unsure of
+counts, units included; a picture is given 30 s and a failed worker is replaced, not kept; only the first three page-sized
+pictures of a message are tried; the id of an invoice read from a file covers seller, number, date, buyer and every line, an
+invoice that is the same as a Didox one (seller, number, day, total) is that one, and several documents of one seller's number
+each get a key of their own. "Kirit" with invoices in the chat uses each side's documents only (receipts for those addressed
+to the company, sales for those it issued; "sotuv" or "kirim" in the message names one side), leaves a document that is
+neither, or the company's own to itself, to the model, is no request when said against ("kiritma", "не вводи"), and with a
+statement in the chat too needs the message to name the invoices or the statement.
+
 Not covered yet: pictures and PDFs inside archives, invoices in Uzbek (Cyrillic or Latin) pictures (the Russian model reads their
 letters badly, so they are refused by the unsure-word check and go to the model), forms whose table spans pages.
 

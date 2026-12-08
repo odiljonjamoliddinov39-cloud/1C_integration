@@ -6,7 +6,7 @@ import { dirname, join } from "node:path";
 import { afterAll, describe, expect, it } from "vitest";
 
 import { readAttachments } from "../attachments.js";
-import { type Ocr, tesseractOcr, unsureWordsOf } from "./ocr.js";
+import { type Ocr, type OcrWorker, tesseractOcr, unsureWordsOf } from "./ocr.js";
 import { readInvoice } from "./read.js";
 
 const require = createRequire(import.meta.url);
@@ -32,8 +32,10 @@ describe("words OCR is unsure of", () => {
         { text: "224", confidence: 30 },
         { text: "|", confidence: 10 },
         { text: "wT", confidence: 69 },
+        // A one-letter unit (л, м, т) that OCR is unsure of counts too.
+        { text: "л", confidence: 40 },
       ]),
-    ).toBe(2);
+    ).toBe(3);
   });
 });
 
@@ -99,5 +101,72 @@ describe("an invoice picture read by Tesseract, on this PC", () => {
       expect(got.didox).toHaveLength(0);
       expect(got.blocks[0]).toMatchObject({ type: "image" });
     }
+  });
+});
+
+describe("the OCR worker", () => {
+  const page = { data: { text: "line one\n\nline two", blocks: [] } };
+  const worker = (recognize: OcrWorker["recognize"]): OcrWorker & { ended: boolean } => {
+    const w = {
+      ended: false,
+      recognize,
+      terminate: async () => {
+        w.ended = true;
+      },
+    };
+    return w;
+  };
+
+  it("is thrown away when a recognition fails, and the next picture gets a fresh one", async () => {
+    const made: ReturnType<typeof worker>[] = [];
+    const ocr = tesseractOcr(
+      { langPath: "x" },
+      {
+        start: async () => {
+          const w = worker(async () => {
+            if (made.length === 1) throw new Error("worker died");
+            return page;
+          });
+          made.push(w);
+          return w;
+        },
+      },
+    );
+    expect(await ocr(new Uint8Array([1]))).toBeNull();
+    expect(made[0]?.ended).toBe(true);
+    expect(await ocr(new Uint8Array([1]))).toEqual({ lines: ["line one", "line two"], unsureWords: 0 });
+    expect(made).toHaveLength(2);
+    // A worker that works is kept for the next picture.
+    expect(await ocr(new Uint8Array([1]))).not.toBeNull();
+    expect(made).toHaveLength(2);
+  });
+
+  it("gives a picture only so long: a read that hangs is dropped and the worker replaced", async () => {
+    let made = 0;
+    const ocr = tesseractOcr(
+      { langPath: "x" },
+      {
+        deadlineMs: 20,
+        start: async () => {
+          made += 1;
+          return worker(made === 1 ? () => new Promise(() => undefined) : async () => page);
+        },
+      },
+    );
+    expect(await ocr(new Uint8Array([1]))).toBeNull();
+    expect(await ocr(new Uint8Array([1]))).not.toBeNull();
+    expect(made).toBe(2);
+  });
+
+  it("is null, not an error, when the worker cannot be started at all", async () => {
+    const ocr = tesseractOcr(
+      { langPath: "x" },
+      {
+        start: async () => {
+          throw new Error("no language files");
+        },
+      },
+    );
+    expect(await ocr(new Uint8Array([1]))).toBeNull();
   });
 });

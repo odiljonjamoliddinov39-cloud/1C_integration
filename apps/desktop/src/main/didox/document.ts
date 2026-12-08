@@ -303,8 +303,13 @@ export function batchOf(documents: DidoxDocument[]): DidoxBatch {
   const base = (d: DidoxDocument) => `${d.seller.tin}|${d.number}`;
   // The same seller's number may come again on another day (numbering starts over every year): that is another
   // document. The same document sent twice has the same Didox id, or the same date.
-  const sameDocument = (a: DidoxDocument, b: DidoxDocument) =>
-    a.id !== "" && b.id !== "" ? a.id === b.id : a.date === b.date;
+  const sameDocument = (a: DidoxDocument, b: DidoxDocument) => {
+    // An invoice read from a file ("scan:" id) has no Didox id: it is the Didox document of the same seller and number when the
+    // day and the total are the same too.
+    if (a.id.startsWith("scan:") !== b.id.startsWith("scan:"))
+      return a.date === b.date && a.totals.total === b.totals.total;
+    return a.id !== "" && b.id !== "" ? a.id === b.id : a.date === b.date;
+  };
   const invoices = new Map<string, DidoxDocument[]>();
   const postable: DidoxDocument[] = [];
   const reference: DidoxDocument[] = [];
@@ -317,7 +322,12 @@ export function batchOf(documents: DidoxDocument[]): DidoxBatch {
     const same = invoices.get(base(d)) ?? [];
     if (same.some((x) => sameDocument(x, d))) continue;
     // The second document of a number carries its date in its key.
-    if (same.length > 0) d.keySuffix = `@${d.date}`;
+    if (same.length > 0) {
+      const taken = new Set(same.map((x) => x.keySuffix ?? ""));
+      let suffix = `@${d.date}`;
+      for (let n = 2; taken.has(suffix); n += 1) suffix = `@${d.date}#${n}`;
+      d.keySuffix = suffix;
+    }
     invoices.set(base(d), [...same, d]);
     postable.push(d);
   }

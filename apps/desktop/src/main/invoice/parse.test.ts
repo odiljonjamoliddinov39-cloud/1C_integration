@@ -148,6 +148,14 @@ describe("what is refused, with the reason", () => {
     ).toMatch(/do not add up/);
   });
 
+  it("a file with more than one invoice, or the same one on every page: the rest would be lost", () => {
+    const second = ["Счёт-фактура № 0000124 от 16.03.2024", ...PDF.slice(1)];
+    expect(refused([...PDF, ...second])).toMatch(/more than one invoice/);
+    expect(refused([...PDF, ...PDF])).toMatch(/more than one invoice/);
+    // A mention of another invoice that has no number and date of its own is not a second invoice.
+    expect(parseInvoice([...PDF.slice(0, 4), "см. также счёт-фактуру", ...PDF.slice(4)]).ok).toBe(true);
+  });
+
   it("a missing total row, party, INN, number or table", () => {
     expect(refused(PDF.slice(0, -1))).toMatch(/no total row/);
     expect(refused(PDF.filter((l) => !l.startsWith("Покупатель")))).toMatch(/no buyer/);
@@ -246,6 +254,12 @@ describe("an invoice as the program's own document", () => {
     ).toMatchObject({
       ok: false,
       reason: expect.stringContaining("3 unclear words"),
+    });
+    // A picture with no unit on a line is refused too: the unit is never a guess. A PDF's text may have none.
+    const noUnit = cleaned.map((l) => l.replace(/ +wT /, " ").replace(/ +уп /, " "));
+    expect(readInvoice(noUnit, "ocr", "foto.png", 0)).toMatchObject({
+      ok: false,
+      reason: expect.stringContaining("no unit"),
     });
     // A PDF's text is exact: the same unit is not a reason there.
     expect(readInvoice(cleaned, "pdf", "x.pdf").ok).toBe(true);

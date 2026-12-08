@@ -4,8 +4,6 @@
  * that a garbled name or unit sends the picture to the model instead.
  */
 
-import type { Worker } from "tesseract.js";
-
 export interface OcrRead {
   /** The text, one entry per line, columns kept apart by runs of spaces. */
   lines: string[];
@@ -35,42 +33,77 @@ interface Word {
 
 /** How many words with letters OCR was not sure of. */
 export function unsureWordsOf(words: Word[]): number {
-  return words.filter((w) => /\p{L}{2,}/u.test(w.text) && w.confidence < UNSURE_BELOW).length;
+  return words.filter((w) => /\p{L}/u.test(w.text) && w.confidence < UNSURE_BELOW).length;
+}
+
+/** The most one picture is given to be read before it goes to the model. */
+export const OCR_DEADLINE_MS = 30_000;
+
+/** What Tesseract's worker offers, as far as it is used here (and what a test stands in for). */
+export interface OcrWorker {
+  recognize(
+    image: Buffer,
+    options: object,
+    output: { blocks: boolean },
+  ): Promise<{
+    data: { text: string; blocks: { paragraphs: { lines: { words: Word[] }[] }[] }[] | null };
+  }>;
+  terminate(): Promise<unknown>;
 }
 
 /** Tesseract on this PC; the worker is made when the first picture comes and kept for the next. */
-export function tesseractOcr(setup: OcrSetup): Ocr {
-  let worker: Promise<Worker> | null = null;
-  const start = async () => {
-    const { createWorker } = await import("tesseract.js");
-    const w = await createWorker(["rus", "eng"], 1, {
-      langPath: setup.langPath,
-      gzip: true,
-      cacheMethod: "none",
-      ...(setup.workerPath ? { workerPath: setup.workerPath } : {}),
-      ...(setup.corePath ? { corePath: setup.corePath } : {}),
+export function tesseractOcr(
+  setup: OcrSetup,
+  deps: { start?: () => Promise<OcrWorker>; deadlineMs?: number } = {},
+): Ocr {
+  let worker: Promise<OcrWorker> | null = null;
+  const start =
+    deps.start ??
+    (async () => {
+      const { createWorker } = await import("tesseract.js");
+      const w = await createWorker(["rus", "eng"], 1, {
+        langPath: setup.langPath,
+        gzip: true,
+        cacheMethod: "none",
+        ...(setup.workerPath ? { workerPath: setup.workerPath } : {}),
+        ...(setup.corePath ? { corePath: setup.corePath } : {}),
+      });
+      // Blocks of text with the columns kept apart by spaces: a table is read row by row.
+      await w.setParameters({ tessedit_pageseg_mode: "4" as never, preserve_interword_spaces: "1" });
+      return w as unknown as OcrWorker;
     });
-    // Blocks of text with the columns kept apart by spaces: a table is read row by row.
-    await w.setParameters({ tessedit_pageseg_mode: "4" as never, preserve_interword_spaces: "1" });
-    return w;
+  /** A worker that failed or timed out is thrown away: the next picture gets a fresh one. */
+  const discard = (broken: Promise<OcrWorker>) => {
+    if (worker === broken) worker = null;
+    void broken.then((w) => w.terminate()).catch(() => undefined);
   };
   return async (image) => {
-    worker ??= start();
-    let w: Worker;
+    const current = (worker ??= start());
     try {
-      w = await worker;
+      const w = await current;
+      const prepared = setup.prepare?.(image) ?? image;
+      let timer: ReturnType<typeof setTimeout> | undefined;
+      const deadline = new Promise<never>((_, reject) => {
+        timer = setTimeout(() => reject(new Error("OCR deadline")), deps.deadlineMs ?? OCR_DEADLINE_MS);
+      });
+      try {
+        const { data } = await Promise.race([
+          w.recognize(Buffer.from(prepared), {}, { blocks: true }),
+          deadline,
+        ]);
+        const words = (data.blocks ?? []).flatMap((b) =>
+          b.paragraphs.flatMap((p) => p.lines.flatMap((l) => l.words)),
+        );
+        return {
+          lines: data.text.split("\n").filter((l) => l.trim() !== ""),
+          unsureWords: unsureWordsOf(words),
+        };
+      } finally {
+        clearTimeout(timer);
+      }
     } catch {
-      worker = null;
+      discard(current);
       return null;
     }
-    const prepared = setup.prepare?.(image) ?? image;
-    const { data } = await w.recognize(Buffer.from(prepared), {}, { blocks: true });
-    const words = (data.blocks ?? []).flatMap((b) =>
-      b.paragraphs.flatMap((p) => p.lines.flatMap((l) => l.words)),
-    );
-    return {
-      lines: data.text.split("\n").filter((l) => l.trim() !== ""),
-      unsureWords: unsureWordsOf(words),
-    };
   };
 }

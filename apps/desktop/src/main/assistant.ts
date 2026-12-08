@@ -797,19 +797,28 @@ export class AssistantService {
         return done(result, (data) => batchText(data, lang));
       }
       case "didox_files": {
-        // The invoices in the chat: those addressed to this company are receipts, those it issued are sales. A document
-        // that is neither (another company's, or an INN misread) is for the model to look at.
+        // The invoices in the chat: those addressed to this company are receipts, those it issued are sales, each side with its
+        // own documents. A document that is neither (another company's, an INN misread) or both (the company's own to itself)
+        // is for the model to look at.
         const own = this.deps.store.company(chat.companyId).inn;
         const docs = (chat.didox ?? []).filter((d) => d.kind === "invoice" || d.kind === "act");
-        const received = docs.some((d) => d.buyer.tin === own && d.seller.tin !== own);
-        const issued = docs.some((d) => d.seller.tin === own);
-        const strangers = docs.filter((d) => d.buyer.tin !== own && d.seller.tin !== own).length;
-        if ((!received && !issued) || strangers > 0) return null;
+        const toOwn = (d: DidoxDocument) => d.buyer.tin === own && d.seller.tin !== own;
+        const byOwn = (d: DidoxDocument) => d.seller.tin === own && d.buyer.tin !== own;
+        if (docs.some((d) => !toOwn(d) && !byOwn(d))) return null;
+        // The keys are made once for all of them (a seller's number that comes again on another day gets its own).
+        batchOf(docs);
+        const received = docs.filter(toOwn);
+        const issued = docs.filter(byOwn);
+        const sides: ("received" | "issued")[] = [
+          ...(task.side !== "issued" && received.length > 0 ? (["received"] as const) : []),
+          ...(task.side !== "received" && issued.length > 0 ? (["issued"] as const) : []),
+        ];
+        if (sides.length === 0) return null;
         chat.entry = true;
         const texts: string[] = [];
-        let failed = 0;
-        for (const sales of [false, true]) {
-          if (sales ? !issued : !received) continue;
+        let status: "done" | "failed" | "awaiting_approval" = "done";
+        for (const side of sides) {
+          const sales = side === "issued";
           const result = await this.propose(
             chat,
             sales ? "propose_didox_sales" : "propose_didox_invoices",
@@ -823,16 +832,23 @@ export class AssistantService {
                       en: "Receipts from the files",
                     },
               ),
+              documents: (sales ? issued : received).map((d) => didoxKey(d)),
             },
             emit,
             signal,
           );
-          if (!result.ok) failed += 1;
+          if (!result.ok) status = "failed";
+          else if (
+            status === "done" &&
+            (result.data as { status?: string } | null)?.status === "declined_by_user"
+          )
+            status = "awaiting_approval";
           texts.push(result.ok ? batchText(result.data, lang) : failureText(result.message, lang));
         }
         journal(
-          issued && !received ? "propose_didox_sales" : ENGINE_TOOL.didox_files,
-          failed > 0 ? "failed" : "done",
+          sides.length === 1 && sides[0] === "issued" ? "propose_didox_sales" : ENGINE_TOOL.didox_files,
+          status,
+          status === "failed" ? texts.join(" ") : undefined,
         );
         return this.reply(chat, texts.join("\n\n"), emit);
       }
@@ -3808,6 +3824,8 @@ export class AssistantService {
     emit({ type: "tool", name: "propose_didox_sales", detail: describe("propose_didox_sales", input) });
     const found = new Map<string, DidoxDocument>();
     let didoxRead: Record<string, unknown> | undefined;
+    // A seller's number that comes again on another day gets its own key (batchOf sets it), so two sales are not one.
+    batchOf(chat.didox ?? []);
     for (const d of chat.didox ?? []) if (d.seller.tin === own) found.set(`${d.kind}|${didoxKey(d)}`, d);
     if (input.from || input.to) {
       const client = this.didoxClient(chat.companyId);

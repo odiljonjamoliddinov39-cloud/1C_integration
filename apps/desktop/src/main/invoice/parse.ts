@@ -311,6 +311,13 @@ export function readRow(
 ): { line: ParsedLine; ordinal: number | null } | null {
   let text = stripRow(row);
   if (text === "") return null;
+  // A text that keeps the columns apart (runs of spaces, as OCR gives it) says where one cell ends: a unit is a cell of its own.
+  const cells = row
+    .replace(/[|¦[\]{}_]+/g, " ")
+    .split(/ {2,}|\t/)
+    .map((c) => c.trim())
+    .filter(Boolean);
+  const columnar = cells.length >= 4;
   let ordinal: number | null = null;
   const lead = /^(\d{1,3})[.)]?\s+(?=\D)/.exec(text);
   if (lead) {
@@ -341,7 +348,8 @@ export function readRow(
     const word = last.toLowerCase();
     // A unit is one of the usual ones; in a table that has a unit column a short word with letters only is the unit too (flagged,
     // for the reader to refuse when the text came from a picture).
-    if (UNITS.has(word) || (columns.unit && /^\p{L}{1,3}\.?$/u.test(last))) {
+    const alone = !columnar || cells.includes(last);
+    if (alone && (UNITS.has(word) || (columns.unit && /^\p{L}{1,3}\.?$/u.test(last)))) {
       unit = last;
       before.pop();
     }
@@ -398,6 +406,11 @@ export function parseInvoice(rawLines: string[]): InvoiceRead {
   if (lines.length < 5) return fail("too little text");
   const titleAt = lines.findIndex((l) => INVOICE_WORD.test(l));
   if (titleAt < 0) return fail("it does not say it is an invoice");
+  // A file with more than one invoice (or the same one repeated on every page) is not read: the rest would be lost.
+  const titles = lines.filter(
+    (l) => INVOICE_WORD.test(l) && /(?:№|N[oо°º]?\.?|#)\s*\S/.test(l) && dateIn(l) !== null,
+  );
+  if (titles.length > 1) return fail("the file holds more than one invoice");
   // The date is the title's own (or on the line after it), never the contract's that follows.
   const afterTitle = lines[titleAt + 1] ?? "";
   const title = /(договор|shartnoma|шартнома)/i.test(afterTitle)

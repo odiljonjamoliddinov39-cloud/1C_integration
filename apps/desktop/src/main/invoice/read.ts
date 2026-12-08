@@ -67,16 +67,20 @@ function asDidoxJson(invoice: ParsedInvoice, id: string): Record<string, unknown
   };
 }
 
-/** What stands for the same document read twice: the seller, the number, the date and the total. */
+/**
+ * What stands for the same document read twice: the seller, the number, the date, the buyer and every line. Another invoice with
+ * the same number (a different buyer, other lines) is another document and must not be taken for this one.
+ */
 const idOf = (invoice: ParsedInvoice) =>
   `scan:${createHash("sha1")
     .update(
-      [
+      JSON.stringify([
         invoice.seller.tin,
         invoice.number,
         invoice.date,
-        invoice.lines.reduce((s, l) => s + Math.round(l.total * 100), 0),
-      ].join("|"),
+        invoice.buyer.tin,
+        invoice.lines.map((l) => [l.name, l.unit, l.qty, l.price, l.amount, l.vatRate, l.vat, l.total]),
+      ]),
     )
     .digest("hex")
     .slice(0, 16)}`;
@@ -101,7 +105,10 @@ export function readInvoice(
     }
     if (unsureWords > 0)
       return { ok: false, reason: `the text of the picture is not sure (${unsureWords} unclear words)` };
-    const odd = invoice.lines.find((l) => l.unit !== "" && !l.unitKnown);
+    // The unit is never a guess: a picture whose unit is missing or unclear goes to the model.
+    const missing = invoice.lines.find((l) => l.unit === "");
+    if (missing) return { ok: false, reason: `no unit on the line “${missing.name}” in the picture` };
+    const odd = invoice.lines.find((l) => !l.unitKnown);
     if (odd) return { ok: false, reason: `the unit “${odd.unit}” is not clear in the picture` };
   }
   const document = parseDidoxDocument(asDidoxJson(invoice, idOf(invoice)));

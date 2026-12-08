@@ -6336,11 +6336,11 @@ describe("the small model names the job, the program does it", () => {
 });
 
 describe("entering the invoices attached to the chat, with no model step", () => {
-  const invoice = (number: string, seller: string, buyer: string) =>
+  const invoice = (number: string, seller: string, buyer: string, date = "2026-10-13", id = `f-${number}`) =>
     new TextEncoder().encode(
       JSON.stringify({
-        facturaid: `f-${number}`,
-        facturadoc: { facturano: number, facturadate: "2026-10-13" },
+        facturaid: id,
+        facturadoc: { facturano: number, facturadate: date },
         sellertin: seller,
         seller: { name: "Seller" },
         buyertin: buyer,
@@ -6373,8 +6373,10 @@ describe("entering the invoices attached to the chat, with no model step", () =>
       files: [{ name: "f1.json", data: invoice("1", "123456789", "300000001") }],
     });
     expect(t.proxy.requests).toHaveLength(0);
-    // The program answered (a card, or what it could not settle): never the model.
+    // The program answered with what it could not settle (this base has no such counterparty): never the model.
+    expect(lastChat(t)).toContain("no counterparty with INN 123456789");
     const ops = t.store.operations(t.company.id);
+    expect(ops[0]).toMatchObject({ status: "done" });
     expect(ops[0]?.steps[0]).toMatchObject({ function: "propose_didox_invoices", decision: "rule" });
   });
 
@@ -6387,10 +6389,111 @@ describe("entering the invoices attached to the chat, with no model step", () =>
       files: [{ name: "f1.json", data: invoice("2", "300000001", "123456789") }],
     });
     expect(t.proxy.requests).toHaveLength(0);
+    expect(lastChat(t)).toContain("no counterparty with INN 123456789 (Buyer)");
     expect(t.store.operations(t.company.id)[0]?.steps[0]).toMatchObject({
       function: "propose_didox_sales",
       decision: "rule",
     });
+  });
+
+  it("enters each side with its own documents: the received ones as receipts only, the issued ones as sales only", async () => {
+    const t = setup([]);
+    t.store.setAiEnabled(t.company.id, true);
+    await t.assistant.send({
+      companyId: t.company.id,
+      text: "kirit",
+      files: [
+        { name: "in.json", data: invoice("11", "123456789", "300000001") },
+        { name: "out.json", data: invoice("12", "300000001", "123456789") },
+      ],
+    });
+    expect(t.proxy.requests).toHaveLength(0);
+    const said = lastChat(t);
+    // Each side's answer is about its one document (this base has neither counterparty): the seller of the receipt, the buyer of the sale.
+    expect(said.match(/no counterparty with INN 123456789 \(Seller\)/g)).toHaveLength(1);
+    expect(said.match(/no counterparty with INN 123456789 \(Buyer\)/g)).toHaveLength(1);
+    expect(said).not.toContain("INN 300000001");
+    const op = t.store.operations(t.company.id)[0];
+    expect(op?.status).toBe("done");
+    expect(op?.steps[0]?.function).toBe("propose_didox_invoices");
+  });
+
+  it("keeps two sales with one number on different days apart: numbering starts again every year", async () => {
+    const t = setup([]);
+    t.store.setAiEnabled(t.company.id, true);
+    await t.assistant.send({
+      companyId: t.company.id,
+      text: "sotuvlarni kirit",
+      files: [
+        { name: "a.json", data: invoice("5", "300000001", "123456789", "2025-12-30", "id-a") },
+        { name: "b.json", data: invoice("5", "300000001", "123456789", "2026-01-12", "id-b") },
+      ],
+    });
+    expect(t.proxy.requests).toHaveLength(0);
+    // Both are in the program's answer: it could settle neither (no such buyer here), not one of them.
+    expect(lastChat(t)).toContain("Dastur hal qila olmagan: 2");
+  });
+
+  it("the model's own sales call keeps them apart too", async () => {
+    const t = setup([
+      () => [
+        {
+          type: "message" as const,
+          stopReason: "tool_use",
+          content: [{ type: "tool_use", id: "s1", name: "propose_didox_sales", input: { title: "Sales" } }],
+        },
+      ],
+      () => [{ type: "message" as const, stopReason: "end_turn", content: [{ type: "text", text: "Done" }] }],
+    ]);
+    t.store.setAiEnabled(t.company.id, true);
+    await t.assistant.send({
+      companyId: t.company.id,
+      text: "bu fayllarni ko'rib chiq",
+      files: [
+        { name: "a.json", data: invoice("5", "300000001", "123456789", "2025-12-30", "id-a") },
+        { name: "b.json", data: invoice("5", "300000001", "123456789", "2026-01-12", "id-b") },
+      ],
+    });
+    const told = JSON.stringify(t.proxy.requests[1]?.messages.at(-1));
+    // Both sales are offered, under keys of their own (the later one carries its day).
+    expect(told).toContain("300000001/5@2026-01-12");
+    expect(told).toContain('count\\":2');
+  });
+
+  it("enters only the side the message names", async () => {
+    const t = setup([]);
+    t.store.setAiEnabled(t.company.id, true);
+    await t.assistant.send({
+      companyId: t.company.id,
+      text: "sotuvlarni kirit",
+      files: [
+        { name: "in.json", data: invoice("11", "123456789", "300000001") },
+        { name: "out.json", data: invoice("12", "300000001", "123456789") },
+      ],
+    });
+    expect(t.proxy.requests).toHaveLength(0);
+    const said = lastChat(t);
+    expect(said).toContain("INN 123456789 (Buyer)");
+    expect(said).not.toContain("INN 123456789 (Seller)");
+    expect(t.store.operations(t.company.id)[0]?.steps[0]?.function).toBe("propose_didox_sales");
+  });
+
+  it("leaves it to the model when the side named has no invoice, or the invoice is the company's own to itself, or it is said against", async () => {
+    const answer = () => [
+      { type: "text" as const, text: "Model" },
+      { type: "message" as const, stopReason: "end_turn", content: [{ type: "text", text: "Model" }] },
+    ];
+    const cases: [string, Uint8Array<ArrayBuffer>][] = [
+      ["sotuvlarni kirit", invoice("21", "123456789", "300000001")],
+      ["kirit", invoice("22", "300000001", "300000001")],
+      ["kiritma", invoice("23", "123456789", "300000001")],
+    ];
+    for (const [text, file] of cases) {
+      const t = setup([answer]);
+      t.store.setAiEnabled(t.company.id, true);
+      await t.assistant.send({ companyId: t.company.id, text, files: [{ name: "f.json", data: file }] });
+      expect(t.proxy.requests, text).toHaveLength(1);
+    }
   });
 
   it("leaves it to the model when a document is neither the company's receipt nor its sale", async () => {
