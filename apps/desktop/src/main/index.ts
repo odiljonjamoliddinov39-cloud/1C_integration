@@ -158,6 +158,7 @@ void app.whenReady().then(async () => {
     shrinkImage,
     renderPdf,
     traceLog: new TraceLog(join(app.getPath("userData"), "traced-chats.json")),
+    modelRouter: true,
   });
   // The questions already in the saved chats teach the engine too: a minute after start and after each sign-in (a new
   // server or account knows nothing yet), in the background, batch after batch until the chats are replayed.

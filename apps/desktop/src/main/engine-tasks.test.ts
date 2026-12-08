@@ -9,6 +9,7 @@ import {
   ratesText,
   readEngineTask,
   revaluationText,
+  taskFromRoute,
 } from "./engine-tasks.js";
 
 const ctx = { hasBank: true, today: "2026-10-21T10:00:00Z" };
@@ -265,5 +266,110 @@ describe("the jobs the program does by itself", () => {
       from: "2027-01-01",
       to: "2027-01-31",
     });
+  });
+});
+
+describe("the job the router named, checked", () => {
+  const here = { hasBank: true, today: "2026-12-08T10:00:00.000Z" };
+  const none = { hasBank: false, today: "2026-12-08T10:00:00.000Z" };
+
+  it("does the statements it can, with the period named or the year so far", () => {
+    expect(taskFromRoute({ task: "report", report: "receivables" }, here)).toEqual({
+      kind: "report",
+      report: "receivables",
+      from: "2026-01-01",
+      to: "2026-12-08",
+    });
+    expect(
+      taskFromRoute({ task: "report", report: "result", from: "2024-01-01", to: "2024-03-31" }, here),
+    ).toEqual({ kind: "report", report: "result", from: "2024-01-01", to: "2024-03-31" });
+    // The tax calendar looks ahead.
+    expect(taskFromRoute({ task: "report", report: "tax_calendar" }, here)).toEqual({
+      kind: "report",
+      report: "tax_calendar",
+      from: "2026-12-08",
+      to: "2027-01-22",
+    });
+  });
+
+  it("completes a period given by one end, and refuses one that runs backwards", () => {
+    expect(taskFromRoute({ task: "report", report: "balance", from: "2025-06-01" }, here)).toMatchObject({
+      from: "2025-06-01",
+      to: "2026-12-08",
+    });
+    expect(taskFromRoute({ task: "report", report: "balance", to: "2025-06-30" }, here)).toMatchObject({
+      from: "2025-01-01",
+      to: "2025-06-30",
+    });
+    expect(
+      taskFromRoute({ task: "report", report: "balance", from: "2025-06-01", to: "2025-01-01" }, here),
+    ).toBeNull();
+    expect(
+      taskFromRoute({ task: "report", report: "balance", from: "2025-13-45", to: "2025-14-01" }, here),
+    ).toMatchObject({
+      from: "2026-01-01",
+    });
+  });
+
+  it("writes only when the message asked to enter, and the statement is there", () => {
+    expect(taskFromRoute({ task: "bank", enter: true }, here)).toEqual({ kind: "bank" });
+    expect(taskFromRoute({ task: "bank", enter: true }, none)).toBeNull();
+    expect(taskFromRoute({ task: "bank" }, here)).toBeNull();
+    expect(taskFromRoute({ task: "didox_in" }, here)).toBeNull();
+    expect(taskFromRoute({ task: "didox_sales" }, here)).toBeNull();
+    expect(taskFromRoute({ task: "rates" }, here)).toBeNull();
+    expect(
+      taskFromRoute({ task: "didox_sales", enter: true, from: "2024-01-01", to: "2024-12-31" }, here),
+    ).toEqual({
+      kind: "didox_sales",
+      from: "2024-01-01",
+      to: "2024-12-31",
+    });
+    // No period: the one the chat read last, else the year so far.
+    const last = { from: "2023-01-01", to: "2023-12-31" };
+    expect(taskFromRoute({ task: "didox_in", enter: true }, { ...here, lastDidox: last })).toEqual({
+      kind: "didox_in",
+      ...last,
+    });
+    expect(taskFromRoute({ task: "didox_in", enter: true }, here)).toEqual({
+      kind: "didox_in",
+      from: "2026-01-01",
+      to: "2026-12-08",
+    });
+    expect(taskFromRoute({ task: "rates", enter: true, currencies: ["USD", "USD"] }, here)).toEqual({
+      kind: "rates",
+      currencies: ["USD"],
+    });
+  });
+
+  it("compares a statement only when one is attached", () => {
+    expect(taskFromRoute({ task: "bank_compare" }, here)).toEqual({ kind: "bank_compare" });
+    expect(taskFromRoute({ task: "bank_compare" }, none)).toBeNull();
+    expect(taskFromRoute({ task: "report", report: "bank_reconcile" }, none)).toBeNull();
+    expect(taskFromRoute({ task: "report" }, here)).toBeNull();
+  });
+
+  it("reads the sales of the names, and needs a name", () => {
+    expect(
+      taskFromRoute(
+        { task: "item_sales", terms: [" bulut ", "bulut", "kipper"], from: "2024-01-01", to: "2024-12-31" },
+        here,
+      ),
+    ).toEqual({ kind: "item_sales", from: "2024-01-01", to: "2024-12-31", terms: ["bulut", "kipper"] });
+    expect(taskFromRoute({ task: "item_sales" }, here)).toBeNull();
+    expect(taskFromRoute({ task: "item_sales", terms: [] }, here)).toBeNull();
+  });
+
+  it("checks the balances and the revaluation, and leaves the rest to the model", () => {
+    expect(taskFromRoute({ task: "balances", to: "2025-12-31", from: "2025-01-01" }, here)).toEqual({
+      kind: "balances",
+      date: "2025-12-31",
+    });
+    expect(taskFromRoute({ task: "revaluation" }, here)).toEqual({
+      kind: "revaluation",
+      from: "2026-01-01",
+      to: "2026-12-08",
+    });
+    expect(taskFromRoute({ task: "model", groups: ["didox"] }, here)).toBeNull();
   });
 });

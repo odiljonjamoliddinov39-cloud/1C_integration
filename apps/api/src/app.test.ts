@@ -315,6 +315,40 @@ describe.skipIf(!available)("control system API", () => {
     expect(usage?.costUsd).toBeCloseTo((1000 * 2 + 200 * 10 + 3000 * 0.2) / 1e6, 6);
   });
 
+  it("names the job of a message with the small model, one forced tool, and charges no question of the plan", async () => {
+    const { accessToken } = (await post("/v1/auth/register", account)).json();
+    aiCalls.length = 0;
+    const before = await db.db.select().from(aiUsage);
+    const res = await post(
+      "/v1/ai/chat",
+      {
+        company: "X",
+        kind: "route",
+        messages: [{ role: "user", content: "Today: 2026-12-08\nMessage: bulut bo'yicha sotuv" }],
+      },
+      accessToken,
+    );
+    expect(res.statusCode).toBe(200);
+    const events = res.body
+      .trim()
+      .split("\n")
+      .map((line) => AiEvent.parse(JSON.parse(line)));
+    expect(events.at(-1)).toMatchObject({ type: "message" });
+    const params = aiCalls[0]!;
+    // The policy's small model, the short prompt, the one tool, forced; no thinking, no cache, no history.
+    expect(params.model).toBe("claude-haiku-4-5");
+    expect(params.tools?.map((t) => ("name" in t ? t.name : ""))).toEqual(["route"]);
+    expect(params.tool_choice).toEqual({ type: "tool", name: "route" });
+    expect(params.thinking).toBeUndefined();
+    expect(params.max_tokens).toBeLessThanOrEqual(400);
+    expect(JSON.stringify(params.system)).toContain("route tool");
+    expect(JSON.stringify(params.system).length).toBeLessThan(4000);
+    // Its cost is written as its own feature; the plan's count of questions is untouched.
+    const rows = (await db.db.select().from(aiUsage)).slice(before.length);
+    expect(rows).toHaveLength(1);
+    expect(rows[0]).toMatchObject({ feature: "route", firstStep: false });
+  });
+
   it("passes attached files to the model, inline only", async () => {
     const { accessToken } = (await post("/v1/auth/register", account)).json();
     aiCalls.length = 0;

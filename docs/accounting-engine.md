@@ -77,6 +77,33 @@ specialist work (Didox, bank statements, customs declarations, attached files). 
 
 A plain question about 1C carries about 6 thousand tokens of tool definitions instead of 20 (68% less) at every step.
 
+## Naming the job before the large model (`route`)
+
+The large model is for what has no fixed job. Which job a message names is decided first, cheaply, in two steps:
+
+1. **The words** (`readEngineTask`): a statement, Didox, rates, balances and so on named in the usual words are done at once.
+2. **The small model** (`kind: "route"` on `/v1/ai/chat`, `ai/route.ts` in the app, `routeTurn` on the server): a message the
+   words did not name and no template answered (three words or more, or a figure; no file attached; not a pasted document) is
+   sent alone with today's date and one line about the chat (statements attached, Didox read) to the policy's small model
+   (`reasonerModel`). It has a short prompt (about 600 tokens), one forced tool `route` and no history. Its answer is only a
+   decision: the job (`bank`, `bank_compare`, `didox_in`, `didox_sales`, `rates`, `balances`, `revaluation`, `report` + which,
+   `item_sales` + the names, or `model`), the period, whether the message asks to _enter_ documents, and for `model` the
+   specialist tool groups the task needs.
+
+The decision is checked in the app (`taskFromRoute`) before anything runs: a job that writes (`bank`, `didox_*`, `rates`)
+needs `enter` true and its card still asks the accountant; a statement of the bank needs one attached; a period that runs
+backwards is refused; a job missing what it needs is refused. A refused decision, a failed or slow call (8 s), a server that
+does not know `route`, or `model` all mean the same: the message goes to the large model as before, with the tool groups the
+router named. After a failure the router is left alone for five minutes. A route call is its own usage feature (`route`) and is
+not a question of the plan.
+
+**Sales of named goods** (`engine/item-sales.ts`): "bulut, bio salfetka, kipper bo'yicha tushum" is a read of the posted
+sales documents (goods and services tables) grouped by item with its catalog group, built by the program. A name is matched to
+the item's name or group in either script and spelling (the first five letters of each word), each item is counted once under the
+first name it fits (overlaps are said), sums are in whole tiyin, a name with no sales is said, a base without a group or a VAT
+amount gets a narrower read, and a list cut by the read limit is said. It is accrual (shipments); 1C does not split the money
+received by item, and the answer says so.
+
 ## The engine's own database (seeded), so the model is only the small part
 
 The work is split in tiers, the cheapest that can do it first:

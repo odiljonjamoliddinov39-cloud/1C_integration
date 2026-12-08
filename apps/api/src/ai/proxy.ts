@@ -13,6 +13,8 @@ import {
   type AiEvent,
   type AiPolicy,
   LEGACY_AI_TOOLS,
+  ROUTE_PROMPT,
+  ROUTE_TOOL,
 } from "@platform/shared";
 
 import type { Config } from "../config.js";
@@ -107,7 +109,8 @@ export class AiProxy {
     // The plan's allowance is in questions: counted when a new one reaches the model (the first
     // step of an answer, not an audit), so the answer in progress is never cut.
     const audit = input?.tools?.includes("report_findings") ?? false;
-    if (input && !audit && isFirstStep(input.messages)) {
+    // A route call only names the job (the small model, nothing read or written): never a question of the plan.
+    if (input && !audit && input.kind !== "route" && isFirstStep(input.messages)) {
       const warning = await this.billingService.takeAiQuestion(accountId, questionKey(userId, input));
       if (warning) admission.warnings.push(warning);
     }
@@ -139,6 +142,64 @@ export class AiProxy {
       .catch(() => undefined);
   }
 
+  /**
+   * Which job a message names: the small model, a short prompt and one forced tool (see route.ts in shared). The answer is
+   * the model's message with the tool call; nothing else is offered, nothing is cached, and the plan counts no question.
+   */
+  private async routeTurn(
+    who: { accountId: string; userId: string },
+    input: AiChatInput,
+    send: (event: AiEvent) => void,
+    signal: AbortSignal,
+    model: BetaMessageStreamParams["model"],
+  ): Promise<void> {
+    if (!this.model)
+      return send({ type: "error", code: "AI_NOT_CONFIGURED", message: "No AI on the server" });
+    const params: BetaMessageStreamParams = {
+      model,
+      max_tokens: 400,
+      system: ROUTE_PROMPT,
+      tools: [ROUTE_TOOL],
+      tool_choice: { type: "tool", name: ROUTE_TOOL.name },
+      // The message and the line about the chat only: no earlier turns, no thinking.
+      messages: input.messages.slice(-1) as BetaMessageParam[],
+    };
+    let message;
+    try {
+      message = await this.model.turn(params, { onText: () => undefined }, signal);
+    } catch (error) {
+      if (!(error instanceof Anthropic.AnthropicError)) this.log.error(error, "AI route failed");
+      if (isProviderBilling(error)) await this.raiseAlert("AI_PROVIDER_BILLING", errorText(error));
+      return send(toErrorEvent(error));
+    }
+    send({
+      type: "message",
+      content: message.content as unknown as Extract<AiEvent, { type: "message" }>["content"],
+      stopReason: message.stop_reason,
+    });
+    const usage = usageOf(message);
+    const usageId = await logUsage(
+      this.db,
+      {
+        ...who,
+        company: input.company,
+        feature: "route",
+        route: "model",
+        toolCalls: 0,
+        firstStep: false,
+        question: (questionOf(input.messages) ?? "").slice(0, 200),
+      },
+      usage,
+    ).catch((error: unknown) => {
+      this.log.error(error, "AI route usage was not recorded");
+      return null;
+    });
+    if (this.credits?.enabled)
+      await this.credits
+        .spend(who.accountId, usage.costUsd, usageId, who.userId)
+        .catch((error: unknown) => this.log.error(error, "AI credits were not charged"));
+  }
+
   /** One model turn, written to `send` as events. Never throws: failures become an error event. */
   async turn(
     who: { accountId: string; userId: string },
@@ -151,6 +212,7 @@ export class AiProxy {
       return send({ type: "error", code: "AI_NOT_CONFIGURED", message: "No AI on the server" });
     const { policy } = admission;
     for (const warning of admission.warnings) send({ type: "warning", ...warning });
+    if (input.kind === "route") return this.routeTurn(who, input, send, signal, policy.reasonerModel);
     // Only the tools this app version can run: an older app gets the read tools and is told to update.
     const offered = new Set<string>(input.tools ?? LEGACY_AI_TOOLS);
     const tools = TOOLS.filter((tool) => offered.has(tool.name));

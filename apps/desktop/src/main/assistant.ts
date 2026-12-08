@@ -178,7 +178,11 @@ import {
   ratesText,
   readEngineTask,
   revaluationText,
+  taskFromRoute,
+  type EngineTask,
 } from "./engine-tasks.js";
+import { itemSalesText, readItemSales } from "./engine/item-sales.js";
+import { ROUTE_PAUSE_MS, ROUTE_TIMEOUT_MS, decisionOf, routeInput, worthRouting } from "./ai/route.js";
 import { anyReportText, estimateNote } from "./engine/report-text.js";
 import { DEFAULT_PROFILE, vatOn } from "./engine/tax-tables.js";
 import { GENERAL_RULES, choosePosting, companyRule, missingIn } from "./engine/posting-rules.js";
@@ -303,6 +307,8 @@ const ENGINE_TOOL = {
   report: "financial_report",
   balances: "ledger_check",
   revaluation: "revaluation_check",
+  item_sales: "run_query",
+  bank_compare: "bank_compare",
   calc: "accounting_calc",
 } as const;
 
@@ -335,6 +341,11 @@ export interface AssistantDeps {
   rates?: { fetch?: typeof fetch };
   /** Prints an HTML page to a PDF (Electron); absent in tests that do not make letters. */
   renderPdf?: RenderPdf;
+  /**
+   * The small model names the job of a message the words did not (see ai/route.ts). On in the app; off unless a test turns it
+   * on, since a test's scripted model turns are counted.
+   */
+  modelRouter?: boolean;
 }
 
 const READ_ONLY_MESSAGE =
@@ -377,6 +388,8 @@ type DistributiveOmit<T, K extends PropertyKey> = T extends unknown ? Omit<T, K>
 export class AssistantService {
   /** Per company: the open chat. */
   private readonly open = new Map<string, StoredChat>();
+  /** The router is left alone until this time after a failure. */
+  private routerPausedUntil = 0;
   /** What was learned of how each company works (its bank accounts, documents, postings), kept for hours. */
   private readonly policies = new PolicyMemory();
   private readonly running = new Map<string, AbortController>();
@@ -531,6 +544,18 @@ export class AssistantService {
             return this.answerFree(chat, question, free, emit);
           }
         }
+        // Neither the words nor a template named a job: the small model does, and the program does the job itself.
+        const decided = await this.routeByModel(
+          chat,
+          company.name,
+          question,
+          attached.blocks.length > 0,
+          abort.signal,
+        );
+        if (decided.task) {
+          const routedDone = await this.engineRoute(chat, question, emit, abort.signal, decided.task);
+          if (routedDone) return routedDone;
+        }
         if (attached.blocks.length > 0 && !asksToPost(question)) this.unposted.add(companyId);
         // Once a chat starts entering documents, every follow-up ("Дидокдан 2024 ни ҳам кирит", "ҳа") is the same work.
         if (attached.blocks.length > 0 || ENTRY_WORDS.test(question)) chat.entry = true;
@@ -543,7 +568,10 @@ export class AssistantService {
           trace: new TraceBuilder(),
           bankRowReads: 0,
           reads: 0,
-          groups: initialToolGroups(question, chat, attached.blocks.length > 0),
+          groups: new Set([
+            ...initialToolGroups(question, chat, attached.blocks.length > 0),
+            ...decided.groups,
+          ]),
         };
         let result: Result<null>;
         try {
@@ -621,6 +649,49 @@ export class AssistantService {
   }
 
   /**
+   * The job a message names, as the small model reads it (one short call, see ai/route.ts), checked before it is used. The
+   * program does the job; the model only chose it. A failure, a slow answer or a decision that does not fit gives nothing:
+   * the message goes to the large model, with the specialist tools the router said it needs.
+   */
+  private async routeByModel(
+    chat: StoredChat,
+    company: string,
+    question: string,
+    hasFiles: boolean,
+    signal: AbortSignal,
+  ): Promise<{ task: EngineTask | null; groups: ToolGroup[] }> {
+    const none = { task: null, groups: [] };
+    if (!this.deps.modelRouter || !worthRouting(question, hasFiles) || Date.now() < this.routerPausedUntil)
+      return none;
+    try {
+      const { client, accessToken } = await this.deps.session.authorized();
+      const today = new Date().toISOString();
+      const turn = await client.aiTurn(
+        accessToken,
+        routeInput(company, question, {
+          today,
+          bankStatements: (chat.bank ?? []).length,
+          didoxDocuments: (chat.didox ?? []).length,
+        }),
+        { onText: () => undefined },
+        AbortSignal.any([signal, AbortSignal.timeout(ROUTE_TIMEOUT_MS)]),
+      );
+      const decision = decisionOf(turn.content);
+      if (!decision) return none;
+      const task = taskFromRoute(decision, {
+        hasBank: (chat.bank ?? []).length > 0,
+        today,
+        lastDidox: chat.didoxPeriod,
+      });
+      return { task, groups: task ? [] : (decision.groups ?? []) };
+    } catch {
+      // Not the user's stop: the server does not know the router, or the connection is poor. Leave it for a while.
+      if (!signal.aborted) this.routerPausedUntil = Date.now() + ROUTE_PAUSE_MS;
+      return none;
+    }
+  }
+
+  /**
    * A standard job done by the program with no model: the message names it (see engine-tasks.ts), the tool the model
    * would have called is run here, and the answer is written from what it returned. Null: not such a job.
    */
@@ -629,12 +700,16 @@ export class AssistantService {
     question: string,
     emit: Emit,
     signal: AbortSignal,
+    /** The job the small model named (checked), when the words alone did not name one. */
+    named?: EngineTask,
   ): Promise<Result<null> | null> {
-    const task = readEngineTask(question, {
-      hasBank: (chat.bank ?? []).length > 0,
-      today: new Date().toISOString(),
-      lastDidox: chat.didoxPeriod,
-    });
+    const task =
+      named ??
+      readEngineTask(question, {
+        hasBank: (chat.bank ?? []).length > 0,
+        today: new Date().toISOString(),
+        lastDidox: chat.didoxPeriod,
+      });
     if (!task) return null;
     const lang = langOf(question);
     const title = (what: { ru: string; uz: string; en: string }, from?: string, to?: string) =>
@@ -795,6 +870,22 @@ export class AssistantService {
           signal,
         );
         return done(result, (data) => anyReportText(data, lang));
+      }
+      case "item_sales": {
+        emit({ type: "tool", name: "item_sales", detail: task.terms.join(", ") });
+        const connection = this.deps.store.connection(chat.companyId);
+        const result = await readItemSales(
+          (query, params) =>
+            this.deps.connector.tool(connection, "run_query", { query, params, limit: REPORT_ROW_LIMIT }),
+          task.terms,
+          { from: task.from, to: task.to },
+        );
+        return done(result, (data) => itemSalesText(data as Parameters<typeof itemSalesText>[0], lang));
+      }
+      case "bank_compare": {
+        emit({ type: "tool", name: "bank_compare", detail: "" });
+        const result = await this.compareBank(chat, signal);
+        return done(result, (data) => compareText(data as Parameters<typeof compareText>[0], lang));
       }
       case "revaluation": {
         emit({ type: "tool", name: "revaluation_check", detail: `${task.from} – ${task.to}` });
