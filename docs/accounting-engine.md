@@ -61,6 +61,22 @@ or a counterparty.
 - **A step cap** (60 per question) and a recipe in the prompt: correct by deleting the wrong documents and entering them
   again with the tool and the right rules, not by editing one by one; stop exploring after about eight steps without a write.
 
+## What a model step carries
+
+Every model step re-reads the instructions (about 11 thousand tokens) and the definitions of the tools it is offered
+(about 20 thousand for all 38), plus the company's practice and the chat. Most of the tool definitions belong to
+specialist work (Didox, bank statements, customs declarations, attached files). A question gets them only when it needs them
+(`TOOL_GROUPS` in `packages/shared/src/ai.ts`, `ai/tool-scope.ts` in the app):
+
+- **By the message and the chat:** its words (Didox, an invoice, a statement, ГТД, a file), files attached, what the chat
+  already holds (Didox documents, statements, tables), the entry it began, the tools used lately.
+- **By the model:** `load_tools {groups}` adds a group from the next step. It is the way out when the words did not show
+  the task.
+- Always offered: reading 1C, the reports, the arithmetic, the knowledge, the rules, and the generic changes
+  (`propose_change(s)`, post, delete marked, currency rates), so no question is left unable to act.
+
+A plain question about 1C carries about 6 thousand tokens of tool definitions instead of 20 (68% less) at every step.
+
 ## The engine's own database (seeded), so the model is only the small part
 
 The work is split in tiers, the cheapest that can do it first:

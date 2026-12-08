@@ -1039,7 +1039,50 @@ export type GtdReadInput = z.infer<typeof GtdReadInput>;
  * once. The propose_* tools never write: the desktop shows the document to the user, and only the
  * user's click creates it in 1C (unposted). The tool result says what the user decided.
  */
+/**
+ * The specialist tools a question does not carry unless it needs them. Every model step re-reads the definitions of all the
+ * tools it is offered (about 20 thousand tokens for 38 of them, most of it these); an ordinary question about 1C needs none.
+ * The app offers a group when the message or the chat shows the task (a Didox document, a bank statement, a customs
+ * declaration, an attached file), and the model can ask for one with `load_tools`.
+ */
+export const TOOL_GROUPS = {
+  didox: [
+    "fetch_didox_documents",
+    "propose_invoice_received",
+    "propose_invoices_received",
+    "propose_invoice_issued",
+    "propose_invoices_issued",
+    "propose_didox_invoices",
+    "propose_didox_sales",
+    "propose_didox_draft",
+    "propose_didox_document",
+    "propose_didox_reconciliation",
+    "propose_didox_delete_draft",
+  ],
+  bank: [
+    "bank_mapping",
+    "propose_bank_payments",
+    "propose_undo_bank",
+    "propose_bank_duplicates",
+    "propose_fix_bank_postings",
+  ],
+  gtd: ["gtd_declaration"],
+  files: ["read_attachment"],
+} as const;
+export type ToolGroup = keyof typeof TOOL_GROUPS;
+export const TOOL_GROUP_NAMES = Object.keys(TOOL_GROUPS) as ToolGroup[];
+
+/** Loads specialist tools for the rest of this question. */
+export const LoadToolsInput = z.object({
+  groups: z
+    .array(z.enum(["didox", "bank", "gtd", "files"]))
+    .min(1)
+    .max(4),
+});
+export type LoadToolsInput = z.infer<typeof LoadToolsInput>;
+
 export const AI_TOOLS = {
+  load_tools: LoadToolsInput,
   list_organizations: z.object({}),
   describe_objects: z.object({
     /** Full 1C names, e.g. "Документ.СчетФактураПолученный", "РегистрБухгалтерии.Хозрасчетный". */
@@ -1123,6 +1166,7 @@ export const AI_LOCAL_TOOLS = [
   "accounting_knowledge",
   "report_findings",
   "check_changes",
+  "load_tools",
 ] as const;
 export type AiLocalTool = (typeof AI_LOCAL_TOOLS)[number];
 /** Tools that read 1C. */
@@ -1136,6 +1180,13 @@ export function isProposalTool(name: AiToolName): name is AiProposalTool {
 export const CHAT_TOOLS: AiToolName[] = (Object.keys(AI_TOOLS) as AiToolName[]).filter(
   (name) => name !== "report_findings",
 );
+/** The tools of a chat with the groups of specialist tools it has loaded: the others are left out. */
+export function scopedChatTools(loaded: ReadonlySet<ToolGroup>): AiToolName[] {
+  const left = new Set<string>(
+    TOOL_GROUP_NAMES.filter((group) => !loaded.has(group)).flatMap((group) => TOOL_GROUPS[group]),
+  );
+  return CHAT_TOOLS.filter((name) => !left.has(name));
+}
 /** The tools of one audit check: it reads 1C and reports what it found. */
 export const AUDIT_TOOLS: AiToolName[] = [
   "list_organizations",

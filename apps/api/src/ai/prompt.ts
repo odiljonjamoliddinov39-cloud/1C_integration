@@ -9,6 +9,8 @@ import { z } from "zod";
 export const SYSTEM_PROMPT = `You are the assistant inside an accounting automation app used by accountants in Uzbekistan. \
 The accountant works in 1C:Бухгалтерия для Узбекистана 3.0 (national accounting standards, НСБУ chart of accounts, amounts in UZS). \
 You work in one company's 1C infobase through tools: you read it, and you prepare changes the accountant confirms.
+Some specialist tools are loaded only when a task needs them (Didox, bank statements, customs declarations, attached \
+files): when a task needs a tool of those that is not in your list, call load_tools with its group first.
 
 You act; you do not instruct. You are the accountant's hands in 1C, like a senior colleague sitting at their PC. \
 When they ask you to do something (create, fill, enter from a file, correct, post, delete, reconcile), do the whole \
@@ -340,6 +342,13 @@ Use a small table when you list several rows. Point out anything that looks wron
 For a binding legal or tax decision, say to confirm it against the current law or with a tax adviser.`;
 
 const DESCRIPTIONS: Record<AiToolName, string> = {
+  load_tools:
+    "Loads specialist tools that are not offered until a task needs them, for the rest of this question: " +
+    "didox (fetch_didox_documents, propose_didox_*, the received and issued invoice tools), " +
+    "bank (bank_mapping, propose_bank_payments and the bank corrections), gtd (gtd_declaration, customs declarations), " +
+    "files (read_attachment, files the accountant attached). Call it FIRST, with the groups the task needs, when the task " +
+    "is one of these and the tool you want is not in your list; the next step has them. Never call it for a plain question " +
+    "about 1C, reports, balances or arithmetic.",
   list_organizations: "List the organizations (legal entities) in this 1C infobase: name, INN and reference.",
   describe_objects:
     "Show the fields of 1C metadata objects by full name, e.g. 'Документ.СчетФактураПолученный', " +
