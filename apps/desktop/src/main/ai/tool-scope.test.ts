@@ -51,5 +51,22 @@ describe("which specialist tools a question is offered", () => {
     });
     const lately = initialToolGroups("ha", used, false);
     expect(lately.has("didox") && lately.has("gtd") && !lately.has("bank")).toBe(true);
+    expect(initialToolGroups("ha", chat({ gtd: [{}] }), false).has("gtd")).toBe(true);
+  });
+
+  it("starts a long message that names no task light, even in a chat that was entering documents", () => {
+    const entering = chat({
+      entry: true,
+      messages: [
+        {
+          role: "assistant",
+          content: [{ type: "tool_use", id: "1", name: "propose_didox_invoices", input: {} }],
+        },
+      ],
+    });
+    const question =
+      "tushgan pullar bo'yicha so'nggi uch oy uchun mahsulot guruhlari kesimida hisobot tayyorlab bering";
+    expect([...initialToolGroups(question, entering, false)]).toEqual([]);
+    expect(initialToolGroups("ҳа, давом эт", entering, false).has("didox")).toBe(true);
   });
 });

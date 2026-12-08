@@ -67,9 +67,9 @@ export function questionOf(messages: AiMessage[]): string | null {
   return text ? text.slice(0, QUESTION_CHARS) : null;
 }
 
-/** 1C reads (tool calls other than proposals and the audit report) the model made in this question. */
+/** 1C reads (tool calls other than proposals, the audit report and the loading of tools) the model made in this question. */
 export function readCallsInQuestion(messages: AiMessage[]): number {
-  const proposals = new Set<string>([...AI_PROPOSAL_TOOLS, "report_findings"]);
+  const proposals = new Set<string>([...AI_PROPOSAL_TOOLS, "report_findings", "load_tools"]);
   let calls = 0;
   for (const message of messages.slice(questionStart(messages))) {
     if (message.role !== "assistant" || typeof message.content === "string") continue;

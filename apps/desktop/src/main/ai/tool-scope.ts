@@ -45,21 +45,28 @@ function groupsUsedLately(messages: AiMessage[]): ToolGroup[] {
   return [...groups];
 }
 
+/** A message this short, with no task in it, goes on with the work of the chat. */
+const FOLLOW_UP_CHARS = 80;
+
 export function initialToolGroups(
   question: string,
-  chat: Pick<StoredChat, "didox" | "bank" | "tables" | "entry" | "messages">,
+  chat: Pick<StoredChat, "didox" | "bank" | "tables" | "gtd" | "entry" | "messages">,
   hasFiles: boolean,
 ): Set<ToolGroup> {
   const t = norm(question);
   const groups = new Set<ToolGroup>(TOOL_GROUP_NAMES.filter((group) => WORDS[group].test(t)));
   if (hasFiles || (chat.tables?.length ?? 0) > 0) groups.add("files");
   if ((chat.didox?.length ?? 0) > 0) groups.add("didox");
+  if ((chat.gtd?.length ?? 0) > 0) groups.add("gtd");
   if ((chat.bank?.length ?? 0) > 0) {
     groups.add("bank");
     groups.add("files");
   }
-  // A chat that has begun entering documents is that work until it ends.
-  if (chat.entry) for (const group of ["didox", "bank", "files"] as const) groups.add(group);
-  for (const group of groupsUsedLately(chat.messages)) groups.add(group);
+  // A chat that has begun entering documents, or has just used these tools, goes on with them for a short follow-up
+  // ("ҳа", "давом эт"); a long message that names no task is a new question and starts light.
+  if (t.trim().length <= FOLLOW_UP_CHARS) {
+    if (chat.entry) for (const group of ["didox", "bank", "files"] as const) groups.add(group);
+    for (const group of groupsUsedLately(chat.messages)) groups.add(group);
+  }
   return groups;
 }
