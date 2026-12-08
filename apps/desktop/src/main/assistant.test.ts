@@ -6,9 +6,9 @@ import { join } from "node:path";
 import { FakePlatform } from "@platform/onec-client/testing";
 import {
   AUDIT_TOOLS,
-  CHAT_TOOLS,
   DEFAULT_AI_POLICY,
   GO_ON_NOTE,
+  scopedChatTools,
   type AiChatInput,
   type AiEvent,
   type QueryTemplateView,
@@ -194,7 +194,8 @@ describe("assistant", () => {
     // The first request carries the question and the company name.
     expect(proxy.requests[0]).toEqual({
       company: company.name,
-      tools: CHAT_TOOLS,
+      // A plain question carries no specialist tools (Didox, bank statements, customs declarations, files).
+      tools: scopedChatTools(new Set()),
       // What the chat holds, so that a short message is read against it (here: nothing yet).
       policy: expect.stringContaining("State of this chat"),
       // A short read of a figure: the proxy may give it to the cheaper model, when the policy has one.
@@ -3701,7 +3702,7 @@ describe("assistant", () => {
 
       // The report is written in the chat from the checks' results, with the chat's tools.
       const report = proxy.requests[3]!;
-      expect(report.tools).toEqual(CHAT_TOOLS);
+      expect(report.tools).toEqual(scopedChatTools(new Set()));
       expect(report.messages[0]!.content).toContain("Минус в кассе 12.03.2026");
 
       const last = events.filter((e) => e.type === "audit").at(-1);
@@ -5291,6 +5292,48 @@ describe("bank accounts of the company", () => {
     expect(t.events.some((e) => e.type === "confirm")).toBe(false);
     expect(JSON.stringify(t.proxy.requests[1]?.messages.at(-1))).toContain("BANK_ACCOUNT_NOT_CREATED");
     expect([...t.base.objects.values()].some((o) => o.object === "Справочник.БанковскиеСчета")).toBe(false);
+  });
+});
+
+describe("the tools a question is offered", () => {
+  const script = [
+    () => [
+      {
+        type: "message" as const,
+        stopReason: "tool_use",
+        content: [{ type: "tool_use", id: "l1", name: "load_tools", input: { groups: ["gtd"] } }],
+      },
+    ],
+    () => [{ type: "message" as const, stopReason: "end_turn", content: [{ type: "text", text: "OK" }] }],
+  ];
+
+  it("leaves the specialist tools out of a plain question and adds a group the model loads, from the next step", async () => {
+    const t = setup(script);
+    t.store.setAiEnabled(t.company.id, true);
+    await t.assistant.send({ companyId: t.company.id, text: "kassa qoldig'i qancha, hisobot yoz" });
+    const offered = (i: number) => t.proxy.requests[i]?.tools ?? [];
+    expect(offered(0)).toContain("run_query");
+    expect(offered(0)).toContain("load_tools");
+    for (const name of [
+      "gtd_declaration",
+      "propose_didox_invoices",
+      "propose_bank_payments",
+      "read_attachment",
+    ])
+      expect(offered(0), name).not.toContain(name);
+    expect(offered(1)).toContain("gtd_declaration");
+    expect(offered(1)).not.toContain("propose_didox_invoices");
+    expect(JSON.stringify(t.proxy.requests[1]?.messages.at(-1))).toContain("gtd_declaration");
+  });
+
+  it("offers the Didox tools to a message about Didox", async () => {
+    const t = setup([
+      () => [{ type: "message" as const, stopReason: "end_turn", content: [{ type: "text", text: "OK" }] }],
+    ]);
+    t.store.setAiEnabled(t.company.id, true);
+    await t.assistant.send({ companyId: t.company.id, text: "Didox hujjatlari haqida nima deysan" });
+    expect(t.proxy.requests[0]?.tools).toContain("propose_didox_invoices");
+    expect(t.proxy.requests[0]?.tools).not.toContain("gtd_declaration");
   });
 });
 

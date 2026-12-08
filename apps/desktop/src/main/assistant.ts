@@ -14,12 +14,15 @@ import {
   AI_PROPOSAL_TOOLS,
   AI_TOOLS,
   AUDIT_TOOLS,
-  CHAT_TOOLS,
+  TOOL_GROUPS,
+  scopedChatTools,
   CONTINUE_NOTE,
   GO_ON_NOTE,
   type AiChatInput,
   type AiContentBlock,
   type AiMessage,
+  type LoadToolsInput,
+  type ToolGroup,
   type AiPolicy,
   type AiProposalTool,
   type AiReadTool,
@@ -72,6 +75,7 @@ import {
 
 import { CostEngine } from "./ai/engine.js";
 import { classifyTask } from "./ai/classify.js";
+import { initialToolGroups } from "./ai/tool-scope.js";
 import { TraceBuilder } from "./ai/trace.js";
 import { clampQuery, shapeQueryResult } from "./ai/trim.js";
 import type {
@@ -363,6 +367,8 @@ interface Run {
   bankRowReads: number;
   /** Reads of 1C by the model in this question (queries, structure, objects): they are capped. */
   reads: number;
+  /** The groups of specialist tools this question is offered: by what it says, and what the model loaded (load_tools). */
+  groups: Set<ToolGroup>;
 }
 
 type Emit = (event: DistributiveOmit<AssistantEvent, "companyId">) => void;
@@ -537,6 +543,7 @@ export class AssistantService {
           trace: new TraceBuilder(),
           bankRowReads: 0,
           reads: 0,
+          groups: initialToolGroups(question, chat, attached.blocks.length > 0),
         };
         let result: Result<null>;
         try {
@@ -1197,7 +1204,7 @@ export class AssistantService {
       const answer = await this.turnWithRetries(
         {
           company: companyName,
-          tools: CHAT_TOOLS,
+          tools: scopedChatTools(run.groups),
           ...(policy ? { policy } : {}),
           task: run.task,
           ...(run.import ? { kind: "import" as const } : {}),
@@ -1408,6 +1415,7 @@ export class AssistantService {
         trace: new TraceBuilder(),
         bankRowReads: 0,
         reads: 0,
+        groups: new Set<ToolGroup>(),
       });
     });
   }
@@ -1712,6 +1720,18 @@ export class AssistantService {
         ok: false,
         code: "VALIDATION",
         message: input.error.issues.map((i) => `${i.path.join(".")}: ${i.message}`).join("; "),
+      };
+    }
+    if (use.name === "load_tools") {
+      const asked = (input.data as LoadToolsInput).groups;
+      for (const group of asked) run.groups.add(group);
+      return {
+        ok: true,
+        data: {
+          loaded: asked,
+          tools: asked.flatMap((group) => TOOL_GROUPS[group]),
+          note: "These tools are in your list from the next step.",
+        },
       };
     }
     if (isProposalTool(use.name)) return this.propose(chat, use.name, input.data, emit, signal);
@@ -5290,6 +5310,7 @@ function describe(name: string, input: unknown): string {
   if (name === "accounting_calc") return String((input as { op?: string }).op ?? "");
   if (name === "company_rules") return String((input as { action?: string }).action ?? "");
   if (name === "accounting_knowledge") return String((input as { query?: string }).query ?? "");
+  if (name === "load_tools") return ((input as { groups?: string[] }).groups ?? []).join(", ");
   if (name === "fetch_didox_documents") {
     const read = input as FetchDidoxInput;
     return `${read.from ?? "…"} – ${read.to ?? "…"}${read.direction ? ` · ${read.direction}` : ""}`;
