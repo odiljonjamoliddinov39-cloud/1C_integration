@@ -91,12 +91,13 @@ export async function readAttachments(
   const bank: BankStatement[] = [];
   const gtd: GtdFile[] = [];
   const budget: Budget = { sent: 0 };
-  // Reading a picture takes seconds: the first few pictures of a message are tried as invoices, the rest go to the model as they are.
-  let triesLeft = OCR_PICTURES_PER_MESSAGE;
-  const tried: Ocr | undefined = ocr && (async (image) => (triesLeft-- > 0 ? ocr(image) : null));
+  // Reading a picture takes seconds: the first few loose pictures of a message are tried as invoices, the rest go to the model as
+  // they are. The pictures in archives have a larger share, with a time limit.
+  const tried = ocr && limited(ocr, OCR_PICTURES_PER_MESSAGE, Number.POSITIVE_INFINITY);
+  const triedInArchives = ocr && limited(ocr, OCR_PICTURES_IN_ARCHIVES, OCR_TIME_IN_ARCHIVES_MS);
   for (const file of files) {
     if (isArchiveName(file.name)) {
-      const archive = await readArchive(file, budget, shrink);
+      const archive = await readArchive(file, budget, shrink, triedInArchives);
       blocks.push(...archive.blocks);
       info.push({ name: file.name, kind: "archive", size: file.data.byteLength });
       tables.push(...archive.tables);
@@ -284,8 +285,28 @@ function didoxFromJson(text: string): DidoxDocument | null {
 
 /** The most the program waits for a picture to be read before the model is given the picture instead. */
 const OCR_TIMEOUT_MS = 35_000;
-/** How many pictures of one message are tried as invoices. */
+/** How many loose pictures of one message are tried as invoices. */
 const OCR_PICTURES_PER_MESSAGE = 3;
+/** An archive of scanned invoices is attached to be read: more pictures, within a time all together. */
+const OCR_PICTURES_IN_ARCHIVES = 40;
+const OCR_TIME_IN_ARCHIVES_MS = 150_000;
+/** Invoices the program reads out of archives in one message (they cost no model step). */
+const MAX_ARCHIVE_INVOICES = 300;
+
+/** The OCR given to a group of pictures: at most so many of them, and so much time all together; the rest go to the model. */
+function limited(ocr: Ocr, pictures: number, ms: number): Ocr {
+  let left = pictures;
+  let spent = 0;
+  return async (image) => {
+    if (left-- <= 0 || spent >= ms) return null;
+    const started = Date.now();
+    try {
+      return await ocr(image);
+    } finally {
+      spent += Date.now() - started;
+    }
+  };
+}
 
 async function invoiceFromPicture(data: Uint8Array, name: string, ocr: Ocr): Promise<DidoxDocument | null> {
   try {
@@ -329,6 +350,8 @@ interface Walk {
   read: string[];
   /** Didox documents, read by the program: they go as one summary, not as files. */
   didox: DidoxDocument[];
+  /** How many of those the program read out of files (PDFs and pictures) rather than out of Didox's JSON. */
+  invoices: number;
   /** Pictures, signatures and notes that come with Didox documents and are not sent. */
   leftOut: number;
   skipped: string[];
@@ -348,6 +371,7 @@ async function readArchive(
   { name, data }: AssistantFile,
   budget: Budget,
   shrink?: ShrinkImage,
+  ocr?: Ocr,
 ): Promise<{ blocks: AiContentBlock[]; tables: TableFile[]; didox: DidoxDocument[]; gtd: GtdFile[] }> {
   const walk: Walk = {
     budget,
@@ -356,12 +380,13 @@ async function readArchive(
     gtd: [],
     read: [],
     didox: [],
+    invoices: 0,
     leftOut: 0,
     skipped: [],
     total: 0,
     supported: 0,
   };
-  await walkArchive(name, "", data, 1, walk, shrink);
+  await walkArchive(name, "", data, 1, walk, shrink, ocr);
   if (walk.read.length === 0 && walk.didox.length === 0) {
     const inside =
       walk.skipped.length > 0
@@ -400,6 +425,7 @@ async function walkArchive(
   depth: number,
   walk: Walk,
   shrink?: ShrinkImage,
+  ocr?: Ocr,
 ): Promise<void> {
   let entries;
   try {
@@ -482,10 +508,21 @@ async function walkArchive(
       const bytes = entry.read();
       walk.total += entry.size;
       if (nested) {
-        await walkArchive(top, `${path}/`, bytes, depth + 1, walk, shrink);
+        await walkArchive(top, `${path}/`, bytes, depth + 1, walk, shrink, ocr);
         continue;
       }
-      const file = await readOne({ name: `${top}/${path}`, data: bytes }, shrink);
+      const file = await readOne({ name: `${top}/${path}`, data: bytes }, shrink, ocr);
+      // An invoice the program read (a PDF with a text layer, or a picture): it is one of the archive's documents, as Didox's own
+      // JSON is, and the model gets the summary of all of them once, not the file.
+      if (file.didox) {
+        if (walk.invoices >= MAX_ARCHIVE_INVOICES) {
+          walk.skipped.push(`${path} (more than ${MAX_ARCHIVE_INVOICES} invoices in one message)`);
+          continue;
+        }
+        walk.invoices += 1;
+        walk.didox.push(file.didox);
+        continue;
+      }
       const pages = pagesSize(file.block);
       if (pages > 0 && walk.budget.sent + pages > MAX_PAGES_CHARS) {
         walk.skipped.push(`${path} (too many pages and pictures for one question)`);
