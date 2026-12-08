@@ -27,6 +27,7 @@ import { RemoteService } from "./remote/service.js";
 import { RemoteState } from "./remote/state.js";
 import { machineIdHash, newFallbackId } from "./machine-id.js";
 import { SessionService } from "./session.js";
+import { tesseractOcr } from "./invoice/ocr.js";
 import { LocalStore, type SecretBox, StoreError } from "./store.js";
 import { type Updater, UpdateService, loadElectronUpdater } from "./updater.js";
 import { userDataFolder } from "./user-data.js";
@@ -111,6 +112,41 @@ const shrinkImage: ShrinkImage = (data, maxSide) => {
   return new Uint8Array(sized.toJPEG(85));
 };
 
+/**
+ * Prepares a picture for OCR: about 2000 px wide (a phone's photo is shrunk, a small scan enlarged), as PNG. Null: not an image.
+ */
+const prepareForOcr = (data: Uint8Array): Uint8Array | null => {
+  const image = nativeImage.createFromBuffer(Buffer.from(data));
+  if (image.isEmpty()) return null;
+  const { width } = image.getSize();
+  const factor = 2000 / width;
+  if (factor > 0.75 && factor < 1.25) return null;
+  const sized = image.resize({ width: Math.round(width * factor), quality: "best" });
+  return new Uint8Array(sized.toPNG());
+};
+
+/**
+ * Tesseract with the installer's language files; absent while running from source (no language files there), so a picture
+ * is read by the model then.
+ */
+function invoiceOcr() {
+  const langPath = join(process.resourcesPath, "ocr");
+  if (!app.isPackaged || !existsSync(join(langPath, "rus.traineddata.gz"))) return undefined;
+  // The worker is a real file outside the asar (see asarUnpack in electron-builder.yml).
+  const workerPath = join(
+    process.resourcesPath,
+    "app.asar.unpacked",
+    "node_modules",
+    "tesseract.js",
+    "src",
+    "worker-script",
+    "node",
+    "index.js",
+  );
+  if (!existsSync(workerPath)) return undefined;
+  return tesseractOcr({ langPath, workerPath, prepare: prepareForOcr });
+}
+
 /** Prints an HTML page to a PDF (A4) in a window nobody sees. */
 const renderPdf = async (html: string): Promise<Uint8Array> => {
   const window = new BrowserWindow({ show: false, webPreferences: { sandbox: true, javascript: false } });
@@ -148,6 +184,7 @@ void app.whenReady().then(async () => {
     companies: () => store.listCompanies().map((c) => ({ inn: c.inn, name: c.name })),
     onChange: (view) => broadcast(CHANNELS.billingChanged, view),
   });
+  const ocr = invoiceOcr();
   const assistant = new AssistantService({
     billing,
     store,
@@ -156,6 +193,7 @@ void app.whenReady().then(async () => {
     connector,
     emit: (event) => broadcast(CHANNELS.assistantEvent, event),
     shrinkImage,
+    ...(ocr ? { ocr } : {}),
     renderPdf,
     traceLog: new TraceLog(join(app.getPath("userData"), "traced-chats.json")),
     modelRouter: true,

@@ -6334,3 +6334,91 @@ describe("the small model names the job, the program does it", () => {
     expect(named.proxy.requests).toHaveLength(0);
   });
 });
+
+describe("entering the invoices attached to the chat, with no model step", () => {
+  const invoice = (number: string, seller: string, buyer: string) =>
+    new TextEncoder().encode(
+      JSON.stringify({
+        facturaid: `f-${number}`,
+        facturadoc: { facturano: number, facturadate: "2026-10-13" },
+        sellertin: seller,
+        seller: { name: "Seller" },
+        buyertin: buyer,
+        buyer: { name: "Buyer" },
+        productlist: {
+          products: [
+            {
+              ordno: 1,
+              name: "Soap",
+              count: 10,
+              summa: "1000",
+              deliverysum: "10000",
+              vatrate: 12,
+              vatsum: "1200",
+              deliverysumwithvat: "11200",
+            },
+          ],
+        },
+      }),
+    );
+  const lastChat = (t: ReturnType<typeof setup>) =>
+    JSON.stringify(t.chats.load(t.company.id, t.chats.list(t.company.id)[0]!.id)?.messages.at(-1));
+
+  it("takes 'kirit' as entering the received invoices in the chat: the program builds the card, the model is not asked", async () => {
+    const t = setup([]);
+    t.store.setAiEnabled(t.company.id, true);
+    await t.assistant.send({
+      companyId: t.company.id,
+      text: "kirit",
+      files: [{ name: "f1.json", data: invoice("1", "123456789", "300000001") }],
+    });
+    expect(t.proxy.requests).toHaveLength(0);
+    // The program answered (a card, or what it could not settle): never the model.
+    const ops = t.store.operations(t.company.id);
+    expect(ops[0]?.steps[0]).toMatchObject({ function: "propose_didox_invoices", decision: "rule" });
+  });
+
+  it("enters the ones the company issued as sales", async () => {
+    const t = setup([]);
+    t.store.setAiEnabled(t.company.id, true);
+    await t.assistant.send({
+      companyId: t.company.id,
+      text: "kirit",
+      files: [{ name: "f1.json", data: invoice("2", "300000001", "123456789") }],
+    });
+    expect(t.proxy.requests).toHaveLength(0);
+    expect(t.store.operations(t.company.id)[0]?.steps[0]).toMatchObject({
+      function: "propose_didox_sales",
+      decision: "rule",
+    });
+  });
+
+  it("leaves it to the model when a document is neither the company's receipt nor its sale", async () => {
+    const t = setup([
+      () => [
+        { type: "text", text: "Model" },
+        { type: "message", stopReason: "end_turn", content: [{ type: "text", text: "Model" }] },
+      ],
+    ]);
+    t.store.setAiEnabled(t.company.id, true);
+    await t.assistant.send({
+      companyId: t.company.id,
+      text: "kirit",
+      files: [{ name: "f1.json", data: invoice("3", "111111111", "222222222") }],
+    });
+    expect(t.proxy.requests).toHaveLength(1);
+  });
+
+  it("does not take a Didox period for the files in the chat", async () => {
+    const t = setup([]);
+    t.store.setAiEnabled(t.company.id, true);
+    await t.assistant.send({
+      companyId: t.company.id,
+      text: "Didox 2024 yil kirit",
+      files: [{ name: "f1.json", data: invoice("4", "123456789", "300000001") }],
+    });
+    // A period names Didox itself: it is read from there (and Didox is not connected in this test).
+    const said = lastChat(t);
+    expect(said).toMatch(/Didox/);
+  });
+});

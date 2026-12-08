@@ -182,6 +182,7 @@ import {
   type EngineTask,
 } from "./engine-tasks.js";
 import { itemSalesText, readItemSales } from "./engine/item-sales.js";
+import type { Ocr } from "./invoice/ocr.js";
 import { ROUTE_PAUSE_MS, ROUTE_TIMEOUT_MS, decisionOf, routeInput, worthRouting } from "./ai/route.js";
 import { anyReportText, estimateNote } from "./engine/report-text.js";
 import { DEFAULT_PROFILE, vatOn } from "./engine/tax-tables.js";
@@ -302,6 +303,7 @@ function sleep(ms: number, signal: AbortSignal): Promise<void> {
 const ENGINE_TOOL = {
   bank: "propose_bank_payments",
   didox_in: "propose_didox_invoices",
+  didox_files: "propose_didox_invoices",
   didox_sales: "propose_didox_sales",
   rates: "propose_currency_rates",
   report: "financial_report",
@@ -320,6 +322,8 @@ export interface AssistantDeps {
   emit: (event: AssistantEvent) => void;
   /** Scales photos down before they are sent (Electron's nativeImage); absent in tests. */
   shrinkImage?: ShrinkImage;
+  /** Reads the text of a picture (an invoice photographed or scanned) on this PC; absent: the model reads pictures. */
+  ocr?: Ocr;
   /** Waits between retries of a failed model turn (tests make them short). */
   retryDelaysMs?: readonly number[];
   /** Model turns per question (tests make it small). */
@@ -462,7 +466,7 @@ export class AssistantService {
     };
     let attached;
     try {
-      attached = await readAttachments(files, this.deps.shrinkImage);
+      attached = await readAttachments(files, this.deps.shrinkImage, this.deps.ocr);
     } catch (e) {
       release();
       if (e instanceof AttachmentError) return this.fail(notify, e.code, e.message);
@@ -709,6 +713,7 @@ export class AssistantService {
         hasBank: (chat.bank ?? []).length > 0,
         today: new Date().toISOString(),
         lastDidox: chat.didoxPeriod,
+        hasDidoxDocs: (chat.didox ?? []).some((d) => d.kind === "invoice" || d.kind === "act"),
       });
     if (!task) return null;
     const lang = langOf(question);
@@ -790,6 +795,46 @@ export class AssistantService {
           );
         }
         return done(result, (data) => batchText(data, lang));
+      }
+      case "didox_files": {
+        // The invoices in the chat: those addressed to this company are receipts, those it issued are sales. A document
+        // that is neither (another company's, or an INN misread) is for the model to look at.
+        const own = this.deps.store.company(chat.companyId).inn;
+        const docs = (chat.didox ?? []).filter((d) => d.kind === "invoice" || d.kind === "act");
+        const received = docs.some((d) => d.buyer.tin === own && d.seller.tin !== own);
+        const issued = docs.some((d) => d.seller.tin === own);
+        const strangers = docs.filter((d) => d.buyer.tin !== own && d.seller.tin !== own).length;
+        if ((!received && !issued) || strangers > 0) return null;
+        chat.entry = true;
+        const texts: string[] = [];
+        let failed = 0;
+        for (const sales of [false, true]) {
+          if (sales ? !issued : !received) continue;
+          const result = await this.propose(
+            chat,
+            sales ? "propose_didox_sales" : "propose_didox_invoices",
+            {
+              title: title(
+                sales
+                  ? { ru: "Реализации по файлам", uz: "Fayllardagi sotuvlar", en: "Sales from the files" }
+                  : {
+                      ru: "Поступления по файлам",
+                      uz: "Fayllardagi kirimlar",
+                      en: "Receipts from the files",
+                    },
+              ),
+            },
+            emit,
+            signal,
+          );
+          if (!result.ok) failed += 1;
+          texts.push(result.ok ? batchText(result.data, lang) : failureText(result.message, lang));
+        }
+        journal(
+          issued && !received ? "propose_didox_sales" : ENGINE_TOOL.didox_files,
+          failed > 0 ? "failed" : "done",
+        );
+        return this.reply(chat, texts.join("\n\n"), emit);
       }
       case "didox_in":
       case "didox_sales": {

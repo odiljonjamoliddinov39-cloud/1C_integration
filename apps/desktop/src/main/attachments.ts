@@ -14,6 +14,8 @@ import { type DidoxDocument, batchOf, describeBatch, parseDidoxDocument } from "
 import { type BankStatement, describeBankStatement, parseBankStatement } from "./bank/statement.js";
 import { type GtdFile, gtdNote, isDeclaration, readPages } from "./gtd/pages.js";
 import { readPdfPages } from "./gtd/pdf-text.js";
+import type { Ocr } from "./invoice/ocr.js";
+import { readInvoice } from "./invoice/read.js";
 import { type TableFile, cellText, describeTable, parseCsv } from "./tables.js";
 import { isRar, readRar } from "./rar.js";
 import { type ZipEntry, ZipError, readZip } from "./zip.js";
@@ -79,6 +81,7 @@ export interface ReadAttachments {
 export async function readAttachments(
   files: AssistantFile[],
   shrink?: ShrinkImage,
+  ocr?: Ocr,
 ): Promise<ReadAttachments> {
   const blocks: AiContentBlock[] = [];
   const info: AttachmentInfo[] = [];
@@ -98,7 +101,7 @@ export async function readAttachments(
       gtd.push(...archive.gtd);
       continue;
     }
-    const read = await readOne(file, shrink);
+    const read = await readOne(file, shrink, ocr);
     budget.sent += pagesSize(read.block);
     blocks.push(read.block);
     if (read.gtd) {
@@ -116,6 +119,7 @@ export async function readAttachments(
 async function readOne(
   { name, data }: AssistantFile,
   shrink?: ShrinkImage,
+  ocr?: Ocr,
 ): Promise<{
   block: AiContentBlock;
   kind: AttachmentInfo["kind"];
@@ -126,12 +130,26 @@ async function readOne(
 }> {
   const extension = extensionOf(name);
   const image = imageType(data);
-  if (image) return { block: imageBlock(data, image, shrink, name), kind: "image" };
+  if (image) {
+    // An invoice photographed or scanned: read by the program when it checks itself; else the model reads the picture.
+    const doc = ocr ? await invoiceFromPicture(data, name, ocr) : null;
+    if (doc) return { block: didoxBlock(name, [doc]), kind: "image", didox: doc };
+    return { block: imageBlock(data, image, shrink, name), kind: "image" };
+  }
   if (extension === ".pdf" || startsWith(data, "%PDF-")) {
     if (!startsWith(data, "%PDF-")) throw unreadable(name);
     // A customs declaration has a clean footer on every page: the program reads that text, the model reads the form pages.
     const text = await readPdfPages(data);
     const pages = text ? readPages(text) : null;
+    // An invoice with a text layer (Didox's printed form, a 1C print): the program reads it when it checks itself.
+    if (text && !(pages && isDeclaration(pages))) {
+      const got = readInvoice(
+        text.flatMap((p) => p.lines),
+        "pdf",
+        name,
+      );
+      if (got.ok) return { block: didoxBlock(name, [got.document]), kind: "pdf", didox: got.document };
+    }
     return {
       block: {
         type: "document",
@@ -256,6 +274,24 @@ function didoxFromJson(text: string): DidoxDocument | null {
   try {
     return parseDidoxDocument(JSON.parse(text));
   } catch {
+    return null;
+  }
+}
+
+/** The most the program waits for a picture to be read before the model is given the picture instead. */
+const OCR_TIMEOUT_MS = 45_000;
+
+async function invoiceFromPicture(data: Uint8Array, name: string, ocr: Ocr): Promise<DidoxDocument | null> {
+  try {
+    const read = await Promise.race([
+      ocr(data),
+      new Promise<null>((resolve) => setTimeout(() => resolve(null), OCR_TIMEOUT_MS).unref()),
+    ]);
+    if (!read) return null;
+    const got = readInvoice(read.lines, "ocr", name, read.unsureWords);
+    return got.ok ? got.document : null;
+  } catch {
+    // Reading is an extra: whatever goes wrong, the model gets the picture as before.
     return null;
   }
 }

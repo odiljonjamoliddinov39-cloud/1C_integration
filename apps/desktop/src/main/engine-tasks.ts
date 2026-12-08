@@ -28,6 +28,8 @@ export type EngineTask =
   | { kind: "bank"; from?: string; to?: string }
   | { kind: "didox_in"; from: string; to: string }
   | { kind: "didox_sales"; from: string; to: string }
+  /** The documents already in the chat (files attached, or read from Didox before): entered, received ones and issued ones. */
+  | { kind: "didox_files" }
   | { kind: "rates"; from?: string; to?: string; currencies?: string[] }
   | { kind: "balances"; date: string }
   | {
@@ -191,7 +193,13 @@ function readReport(t: string, hasBank: boolean): ReportKind | null {
 
 export function readEngineTask(
   text: string,
-  ctx: { hasBank: boolean; today: string; lastDidox?: { from: string; to: string } | undefined },
+  ctx: {
+    hasBank: boolean;
+    today: string;
+    lastDidox?: { from: string; to: string } | undefined;
+    /** The chat holds documents (invoices read from files, or from Didox). */
+    hasDidoxDocs?: boolean;
+  },
 ): EngineTask | null {
   const t = norm(text);
   if (t.trim().length > 400) return null;
@@ -228,6 +236,9 @@ export function readEngineTask(
     /(tekshir|текшир|провер|check|ko'r|кўр|покаж|show)/u.test(t)
   )
     return { kind: "balances", date: period?.to ?? todayOf(ctx.today) };
+  // "Enter these": the invoices attached to the chat (read by the program), when no period of Didox is named.
+  if (ctx.hasDidoxDocs && !ctx.hasBank && !period && ENTER.test(t) && !/(курс|kurs)/u.test(t))
+    return { kind: "didox_files" };
   if (DIDOX.test(t) && ENTER.test(t)) {
     // No period named: the one of the last Didox read in this chat (a follow-up about the same stretch), else the year so far.
     const span = period ?? ctx.lastDidox ?? whole;
