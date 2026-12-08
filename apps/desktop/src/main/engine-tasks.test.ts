@@ -385,3 +385,54 @@ describe("the job the router named, checked", () => {
     expect(taskFromRoute({ task: "model", groups: ["didox"] }, here)).toBeNull();
   });
 });
+
+describe("entering the invoices in the chat", () => {
+  const docs = { hasBank: false, today: "2026-10-21T10:00:00Z", hasDidoxDocs: true };
+  const both = { ...docs, hasBank: true };
+
+  it("is what 'kirit' means when the chat holds invoices, on the side the message names", () => {
+    expect(readEngineTask("kirit", docs)).toEqual({ kind: "didox_files", side: "both" });
+    expect(readEngineTask("введи", docs)).toEqual({ kind: "didox_files", side: "both" });
+    expect(readEngineTask("sotuvlarni kirit", docs)).toEqual({ kind: "didox_files", side: "issued" });
+    expect(readEngineTask("введи реализации", docs)).toEqual({ kind: "didox_files", side: "issued" });
+    expect(readEngineTask("kirimlarni kirit", docs)).toEqual({ kind: "didox_files", side: "received" });
+    expect(readEngineTask("введи поступления", docs)).toEqual({ kind: "didox_files", side: "received" });
+    // Both named: both.
+    expect(readEngineTask("sotuv va kirim hujjatlarini kirit", docs)).toEqual({
+      kind: "didox_files",
+      side: "both",
+    });
+  });
+
+  it("is not it when a period of Didox is named, when there are no invoices, or for the rates", () => {
+    expect(readEngineTask("Didox 2024 yil kirit", docs)).toMatchObject({ kind: "didox_in" });
+    expect(readEngineTask("kirit", { ...docs, hasDidoxDocs: false })).toBeNull();
+    expect(readEngineTask("kurslarni yuklab kirit", docs)).not.toMatchObject({ kind: "didox_files" });
+  });
+
+  it("is not a request when it is said against: 'kiritma', 'не вводи', 'don't enter'", () => {
+    for (const text of [
+      "kiritma",
+      "bularni kiritmang",
+      "не вводи",
+      "не вноси это",
+      "don't enter these",
+      "kirit kerak emas",
+    ]) {
+      expect(readEngineTask(text, docs)).toBeNull();
+      expect(readEngineTask(text, both)).toBeNull();
+    }
+    // The same words against a statement or Didox are no job either.
+    expect(readEngineTask("Didox 2024 yilni kiritma", ctx)).toBeNull();
+    expect(readEngineTask("ko'chirmani kiritma", ctx)).toBeNull();
+  });
+
+  it("with a statement in the chat too: the message must say which; a bare 'kirit' is left to the model", () => {
+    expect(readEngineTask("kirit", both)).toBeNull();
+    expect(readEngineTask("fakturalarni kirit", both)).toEqual({ kind: "didox_files", side: "both" });
+    expect(readEngineTask("ko'chirmani kirit", both)).toMatchObject({ kind: "bank" });
+    expect(readEngineTask("выписку введи", both)).toMatchObject({ kind: "bank" });
+    // Neither invoices nor a statement of Didox: the statement alone, as before.
+    expect(readEngineTask("kirit", { ...ctx, hasBank: true })).toMatchObject({ kind: "bank" });
+  });
+});

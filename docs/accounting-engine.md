@@ -105,6 +105,48 @@ said), sums are whole tiyin and quantities whole thousandths, units and currenci
 is said, a base without a group, a VAT amount, a unit or a currency gets a narrower read (found by four small probes), and a list
 cut by the read limit is said. It is accrual (shipments); 1C does not split the money received by item, and the answer says so.
 
+## Invoices from files, read by the program (`invoice/`)
+
+An invoice (счёт-фактура / ҳисоб-фактура, the printed form of Didox's ЭСФ) attached as a **PDF with a text layer** or as a
+**picture** is read by the program before the model sees it:
+
+- **PDF**: the text layer is read (`gtd/pdf-text.ts`), one line per row of the page.
+- **Picture** (photo or scan): Tesseract on the PC (`invoice/ocr.ts`, Russian and English, the installer carries the language files,
+  about 5 MB), the picture first brought to about 2000 px wide. OCR also reports the words it was not sure of.
+- **`invoice/parse.ts`** takes the number, the date, the contract, the seller and the buyer with their INN, and the table row by
+  row. The space is both the thousands separator and the gap between columns, so the figures of a row are cut every possible way
+  and only a cut that makes a line is kept: quantity × price = amount, the VAT of the amount, amount + VAT = total. A row that
+  can be read two ways with different figures is refused.
+- **`invoice/read.ts`** builds the same `DidoxDocument` the program makes of Didox's own JSON (so Didox's own checks run too, and
+  the card, the receipt and the received or issued invoice are the same), with a stable id from seller, number, date and total
+  (the same invoice attached twice is one).
+
+It is taken only when the invoice **checks itself**: every line, the lines against the printed «Итого» (amount, VAT, total; a
+missing or misread total row refuses it, which is what catches a dropped row), the running numbers 1, 2, 3…, both INNs of 9 or
+14 digits, a real date. A picture also needs every unit to be a usual one (a unit OCR drew in Latin letters, "wT", is put right
+to "шт"; anything else unclear is not guessed) and no word OCR was unsure of. Anything else is refused with the reason and the
+file goes to the model as before, so a failure of OCR, a slow read (45 s) or a form the parser does not know costs nothing but
+the attempt.
+
+Then "kirit" / "введи" with those invoices in the chat is a job of the program too (`didox_files`): the ones addressed to this
+company become receipts and received invoices (`propose_didox_invoices`), the ones it issued become sales
+(`propose_didox_sales`), each on its card; a document that is neither the company's receipt nor its sale (another company's, or an
+INN misread) leaves the message to the model. A message that names a period of Didox ("Didox 2024 kirit") still reads Didox itself.
+
+Care taken so that an accepted read cannot lose or double an invoice: a file with more than one invoice (or the same one on every
+page) is not read at all; a picture whose unit is missing or unclear goes to the model (the unit must be a cell of its own where
+the text keeps columns, so a name ending in "л" is not taken for the unit); every word with a letter that OCR is unsure of
+counts, units included; a picture is given 30 s and a failed worker is replaced, not kept; only the first three page-sized
+pictures of a message are tried; the id of an invoice read from a file covers seller, number, date, buyer and every line, an
+invoice that is the same as a Didox one (seller, number, day, total) is that one, and several documents of one seller's number
+each get a key of their own. "Kirit" with invoices in the chat uses each side's documents only (receipts for those addressed
+to the company, sales for those it issued; "sotuv" or "kirim" in the message names one side), leaves a document that is
+neither, or the company's own to itself, to the model, is no request when said against ("kiritma", "не вводи"), and with a
+statement in the chat too needs the message to name the invoices or the statement.
+
+Not covered yet: pictures and PDFs inside archives, invoices in Uzbek (Cyrillic or Latin) pictures (the Russian model reads their
+letters badly, so they are refused by the unsure-word check and go to the model), forms whose table spans pages.
+
 ## The engine's own database (seeded), so the model is only the small part
 
 The work is split in tiers, the cheapest that can do it first:

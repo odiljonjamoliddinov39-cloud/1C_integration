@@ -10,12 +10,33 @@ files:
   - package.json
 # winax is the native COM bridge to 1C: it is rebuilt for Electron and kept outside the asar.
 npmRebuild: true
+# tesseract.js (invoice pictures read on the PC) starts a worker thread from real files: it, its core and what they load stay
+# outside the asar.
 asarUnpack:
   - "**/node_modules/winax/**"
+  - "**/node_modules/tesseract.js/**"
+  - "**/node_modules/tesseract.js-core/**"
+  - "**/node_modules/wasm-feature-detect/**"
+  - "**/node_modules/bmp-js/**"
+  - "**/node_modules/zlibjs/**"
+  - "**/node_modules/is-url/**"
+  - "**/node_modules/idb-keyval/**"
+  - "**/node_modules/regenerator-runtime/**"
+  - "**/node_modules/node-fetch/**"
+  - "**/node_modules/whatwg-url/**"
+  - "**/node_modules/tr46/**"
+  - "**/node_modules/webidl-conversions/**"
 # The PlatformAPI extension's files: the app loads them into a 1C base when the base's copy is older.
 extraResources:
   - from: ../../onec/extension/xml
     to: platformapi
+  # The language files for reading invoice pictures (Russian and English), both in one folder.
+  - from: node_modules/@tesseract.js-data/rus/4.0.0_best_int
+    to: ocr
+    filter: ["rus.traineddata.gz"]
+  - from: node_modules/@tesseract.js-data/eng/4.0.0_best_int
+    to: ocr
+    filter: ["eng.traineddata.gz"]
 win:
   target:
     - target: nsis

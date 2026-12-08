@@ -28,6 +28,11 @@ export type EngineTask =
   | { kind: "bank"; from?: string; to?: string }
   | { kind: "didox_in"; from: string; to: string }
   | { kind: "didox_sales"; from: string; to: string }
+  /**
+   * The documents already in the chat (files attached, or read from Didox before): the received ones as receipts, the issued
+   * ones as sales; the message may name one side.
+   */
+  | { kind: "didox_files"; side: "received" | "issued" | "both" }
   | { kind: "rates"; from?: string; to?: string; currencies?: string[] }
   | { kind: "balances"; date: string }
   | {
@@ -55,8 +60,14 @@ const norm = (text: string) =>
 const ENTER =
   /(кирит|киргиз|kirit|kirgiz|введи|ввести|вноси|внес[иё]|занес[иё]|оприходу|enter\b|import|загрузи в 1[сc]|1[сc]\s*(га|ga)\s*(кирит|kirit))/u;
 // "Issued" and "outgoing" as the accountants write them, in Uzbek (with or without the accents) and Russian, and the sale as they misspell it.
+// "Do not enter", "kiritma", "не вводи": the same verb said against.
+const NOT_ENTER =
+  /(kiritma|kirgizma|kiritmang|киритма|киритманг|не\s+(вводи|вноси|заноси|загружай|надо|нужно|вводить|вносить)|ne\s+vvod|don'?t|do\s+not|kerak\s+emas|керак\s+эмас|qilma|қилма)/u;
 const SALES =
   /(sotuv|сотув|реал[иь]?[зц]|продаж|chiquvchi|chikuvchi|чиқувчи|чикувчи|исходящ|выставлен|chiqarilgan|chikarilgan|чиқарилган|чикарилган|issued|sales)/u;
+const RECEIPTS =
+  /(kirim|кирим|приход|поступлен|xarid|харид|покупк|purchase|received|incoming|kiruvchi|входящ)/u;
+const INVOICE_WORDS = /(faktura|фактур|invoice|ҳисоб-ф|hisob-f|счет|счёт)/u;
 const DIDOX = /(didox|дидокс|дидок|didoks)/u;
 const STATEMENT = /(выписк|ko'chirma|кўчирма|кучирма|bank|банк|statement|vypiska)/u;
 
@@ -191,7 +202,13 @@ function readReport(t: string, hasBank: boolean): ReportKind | null {
 
 export function readEngineTask(
   text: string,
-  ctx: { hasBank: boolean; today: string; lastDidox?: { from: string; to: string } | undefined },
+  ctx: {
+    hasBank: boolean;
+    today: string;
+    lastDidox?: { from: string; to: string } | undefined;
+    /** The chat holds documents (invoices read from files, or from Didox). */
+    hasDidoxDocs?: boolean;
+  },
 ): EngineTask | null {
   const t = norm(text);
   if (t.trim().length > 400) return null;
@@ -209,6 +226,8 @@ export function readEngineTask(
     ];
     return { kind: "rates", ...(period ?? {}), ...(currencies.length > 0 ? { currencies } : {}) };
   }
+  // Said against ("kiritma"), it is no request to enter: the model reads such a message.
+  const enter = ENTER.test(t) && !NOT_ENTER.test(t);
   const report = readReport(t, ctx.hasBank);
   if (report === "tax_calendar") {
     // Deadlines ahead: from the date named (or today) for the period named (or 45 days).
@@ -228,12 +247,21 @@ export function readEngineTask(
     /(tekshir|текшир|провер|check|ko'r|кўр|покаж|show)/u.test(t)
   )
     return { kind: "balances", date: period?.to ?? todayOf(ctx.today) };
-  if (DIDOX.test(t) && ENTER.test(t)) {
+  // "Enter these": the invoices attached to the chat (read by the program), when no period of Didox is named.
+  if (ctx.hasDidoxDocs && !period && enter && !/(курс|kurs)/u.test(t)) {
+    const sales = SALES.test(t);
+    const receipts = RECEIPTS.test(t);
+    const side = sales && !receipts ? "issued" : receipts && !sales ? "received" : "both";
+    // With a statement in the chat too, only a message that names the invoices is about them; a bare "kirit" could mean either.
+    if (!ctx.hasBank || (INVOICE_WORDS.test(t) && !STATEMENT.test(t))) return { kind: "didox_files", side };
+    if (!STATEMENT.test(t) && !DIDOX.test(t)) return null;
+  }
+  if (DIDOX.test(t) && enter) {
     // No period named: the one of the last Didox read in this chat (a follow-up about the same stretch), else the year so far.
     const span = period ?? ctx.lastDidox ?? whole;
     return SALES.test(t) ? { kind: "didox_sales", ...span } : { kind: "didox_in", ...span };
   }
-  if (ctx.hasBank && ENTER.test(t) && (STATEMENT.test(t) || !DIDOX.test(t)))
+  if (ctx.hasBank && enter && (STATEMENT.test(t) || !DIDOX.test(t)))
     return { kind: "bank", ...(period ?? {}) };
   // A sum to work out: VAT, or the pay-roll taxes of a salary.
   const amount = amountIn(t);
