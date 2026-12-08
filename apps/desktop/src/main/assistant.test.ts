@@ -99,6 +99,7 @@ function setup(
   renderPdf?: (html: string) => Promise<Uint8Array>,
   learnPolicy = false,
   rates?: { fetch: typeof fetch },
+  modelRouter = false,
 ) {
   const base = new FakePlatform();
   const dir = mkdtempSync(join(tmpdir(), "platform-"));
@@ -133,6 +134,7 @@ function setup(
     auditChecks: TEST_CHECKS,
     auditConcurrency: 1,
     learnPolicy,
+    modelRouter,
     ...(didox ? { didox } : {}),
     ...(renderPdf ? { renderPdf } : {}),
     // Never the real Central Bank: a test that needs rates hands in its own.
@@ -6193,5 +6195,142 @@ describe("the table of account rules", () => {
     const text = JSON.stringify(t.chats.load(t.company.id, chats[0]!.id)!.messages.at(-1));
     expect(text).toContain("provodka (taklif): Dt 9810 Kt 6410 60 000");
     expect(text).toContain("6410 yo'q");
+  });
+});
+
+describe("the small model names the job, the program does it", () => {
+  const route = (input: Record<string, unknown>) => (): AiEvent[] => [
+    {
+      type: "message",
+      stopReason: "tool_use",
+      content: [{ type: "tool_use", id: "r1", name: "route", input }],
+    },
+  ];
+  const answer = (value: string) => (): AiEvent[] => [
+    { type: "text", text: value },
+    { type: "message", stopReason: "end_turn", content: [{ type: "text", text: value }] },
+  ];
+  const lastChat = (t: ReturnType<typeof setup>) =>
+    JSON.stringify(t.chats.load(t.company.id, t.chats.list(t.company.id)[0]!.id)?.messages.at(-1));
+  const routed = (script: Parameters<typeof setup>[0]) => {
+    const t = setup(script, "active", undefined, undefined, undefined, false, undefined, true);
+    t.store.setAiEnabled(t.company.id, true);
+    return t;
+  };
+
+  it("builds the sales of the named goods itself: one short call, no second model step", async () => {
+    const t = routed([
+      route({ task: "item_sales", terms: ["bulut", "bio salfetka"], from: "2024-01-01", to: "2024-12-31" }),
+    ]);
+    const asked: unknown[] = [];
+    t.base.queryAnswers.unshift({
+      match: /РеализацияТоваровУслуг\.Товары/,
+      answer: (input) => {
+        asked.push(input.params);
+        expect(input.query).toContain("Организация.ИНН = &Орг");
+        return {
+          columns: [],
+          rows: [
+            ["Булут 0.5", "Напитки", "шт", "UZS", 100, 1_200_000, 144_000],
+            ["Био салфетки", "", "шт", "UZS", 40, 200_000, 24_000],
+          ],
+          truncated: false,
+        };
+      },
+    });
+    await t.assistant.send({
+      companyId: t.company.id,
+      text: "2024 yil bulut va bio salfetka bo'yicha tushgan pullar",
+    });
+    expect(t.proxy.requests).toHaveLength(1);
+    expect(t.proxy.requests[0]?.kind).toBe("route");
+    expect(t.proxy.requests[0]?.tools).toBeUndefined();
+    expect(JSON.stringify(t.proxy.requests[0]?.messages)).toContain("tushgan pullar");
+    expect(asked[0]).toMatchObject({ Нач: "2024-01-01T00:00:00", Кон: "2024-12-31T23:59:59" });
+    expect(asked[0]).toHaveProperty("Орг", t.store.company(t.company.id).inn);
+    const said = lastChat(t);
+    expect(said).toContain("bulut: miqdor 100 шт, summa 1 200 000 UZS");
+    expect(said).toContain("bio salfetka: miqdor 40 шт, summa 200 000 UZS");
+    expect(t.store.operations(t.company.id)[0]).toMatchObject({
+      status: "done",
+      steps: [{ function: "run_query", decision: "rule" }],
+    });
+  });
+
+  it("says 1C's own message when 1C refuses the read", async () => {
+    const t = routed([route({ task: "item_sales", terms: ["bulut"] })]);
+    t.base.queryAnswers.unshift({
+      match: /РеализацияТоваровУслуг/,
+      answer: () => {
+        throw new Error("Нет прав на чтение");
+      },
+    });
+    await t.assistant.send({ companyId: t.company.id, text: "bulut qancha sotilgan bu yil" });
+    expect(lastChat(t)).toContain("Нет прав на чтение");
+    expect(t.proxy.requests).toHaveLength(1);
+  });
+
+  it("builds a statement the words did not name", async () => {
+    const t = routed([route({ task: "report", report: "receivables" })]);
+    t.base.queryAnswers.unshift({
+      match: /Х\.Счет\.Код КАК Код/,
+      answer: () => ({ columns: [], rows: [["4010", "Buyers", 500_000, 0]], truncated: false }),
+    });
+    await t.assistant.send({ companyId: t.company.id, text: "mijozlar bizdan qancha qarzdor hozir" });
+    expect(t.proxy.requests).toHaveLength(1);
+    expect(lastChat(t)).toContain("500");
+  });
+
+  it("never writes on the router's word alone: a job that writes needs the message to ask for it", async () => {
+    const t = routed([
+      route({ task: "didox_in", from: "2024-01-01", to: "2024-12-31" }),
+      answer("Model answer"),
+    ]);
+    await t.assistant.send({ companyId: t.company.id, text: "Didoxda 2024 yilda nechta hujjat bor" });
+    expect(t.proxy.requests).toHaveLength(2);
+    expect(t.proxy.requests[1]?.kind).not.toBe("route");
+    expect(lastChat(t)).toContain("Model answer");
+  });
+
+  it("gives the large model the tools the router said it needs", async () => {
+    const t = routed([route({ task: "model", groups: ["didox"] }), answer("Done")]);
+    await t.assistant.send({ companyId: t.company.id, text: "bu yilgi hamma narsani ko'rib chiq" });
+    expect(t.proxy.requests[1]?.tools).toContain("fetch_didox_documents");
+    const plain = routed([route({ task: "model" }), answer("Done")]);
+    await plain.assistant.send({ companyId: plain.company.id, text: "bu yilgi hamma narsani ko'rib chiq" });
+    expect(plain.proxy.requests[1]?.tools).not.toContain("fetch_didox_documents");
+  });
+
+  it("goes on with the large model when the router fails, and leaves the router alone for a while", async () => {
+    const t = routed([
+      () => new Response(JSON.stringify({ code: "BAD_REQUEST", message: "unknown kind" }), { status: 400 }),
+      answer("First"),
+      answer("Second"),
+    ]);
+    await t.assistant.send({ companyId: t.company.id, text: "bu yilgi hamma narsani ko'rib chiq" });
+    expect(lastChat(t)).toContain("First");
+    await t.assistant.send({ companyId: t.company.id, text: "yana bir narsani ko'rib chiq iltimos" });
+    // Router, model, then the model alone: the second message did not ask the router.
+    expect(t.proxy.requests.map((r) => r.kind)).toEqual(["route", undefined, undefined]);
+    expect(lastChat(t)).toContain("Second");
+  });
+
+  it("goes on with the large model when the router answers with nothing usable", async () => {
+    const t = routed([route({ task: "launch_rockets" }), answer("Model answer")]);
+    await t.assistant.send({ companyId: t.company.id, text: "bu yilgi hamma narsani ko'rib chiq" });
+    expect(lastChat(t)).toContain("Model answer");
+  });
+
+  it("is not asked about a message with a file, one the words already name, or one word", async () => {
+    const t = routed([answer("Model answer")]);
+    t.base.queryAnswers.unshift({
+      match: /Х\.Счет\.Код КАК Код/,
+      answer: () => ({ columns: [], rows: [], truncated: false }),
+    });
+    await t.assistant.send({ companyId: t.company.id, text: "ha" });
+    expect(t.proxy.requests.map((r) => r.kind)).toEqual([undefined]);
+    const named = routed([]);
+    await named.assistant.send({ companyId: named.company.id, text: "1 000 000 so'm dan QQS hisobla" });
+    expect(named.proxy.requests).toHaveLength(0);
   });
 });

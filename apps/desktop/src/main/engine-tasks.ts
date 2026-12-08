@@ -5,7 +5,7 @@
  * written here from what the tool returned. The model is for what the program cannot settle; when its budget is gone,
  * these jobs still work.
  */
-import { searchKnowledge } from "@platform/shared";
+import { type RouteDecision, searchKnowledge } from "@platform/shared";
 
 import type { Lang } from "./router.js";
 
@@ -37,6 +37,8 @@ export type EngineTask =
       to: string;
     }
   | { kind: "revaluation"; from: string; to: string }
+  | { kind: "item_sales"; from: string; to: string; terms: string[] }
+  | { kind: "bank_compare" }
   | {
       kind: "calc";
       input:
@@ -257,6 +259,80 @@ export function readEngineTask(
     }
   }
   return null;
+}
+
+/**
+ * The job the small model named (RouteDecision), checked: a decision that lacks what its job needs, names a wrong period or
+ * asks to write without the message asking for it is no decision (null) and the message goes to the large model.
+ */
+export function taskFromRoute(
+  decision: RouteDecision,
+  ctx: { hasBank: boolean; today: string; lastDidox?: { from: string; to: string } | undefined },
+): EngineTask | null {
+  const today = todayOf(ctx.today);
+  const year = today.slice(0, 4);
+  // A real calendar day: "2025-02-31" would be taken by Date.parse as March 3rd.
+  const valid = (d: string | undefined) =>
+    d !== undefined &&
+    /^\d{4}-\d{2}-\d{2}$/.test(d) &&
+    !Number.isNaN(Date.parse(`${d}T00:00:00Z`)) &&
+    new Date(`${d}T00:00:00Z`).toISOString().slice(0, 10) === d;
+  // A date that is not a real day makes the whole decision doubtful: the large model settles the period.
+  if (
+    (decision.from !== undefined && !valid(decision.from)) ||
+    (decision.to !== undefined && !valid(decision.to))
+  )
+    return null;
+  let from = decision.from;
+  let to = decision.to;
+  if (from && !to) to = today;
+  if (to && !from) from = `${to.slice(0, 4)}-01-01`;
+  if (from && to && from > to) return null;
+  const named = from && to ? { from, to } : null;
+  const whole = named ?? { from: `${year}-01-01`, to: today };
+  const writes = decision.enter === true;
+  switch (decision.task) {
+    case "bank":
+      return writes && ctx.hasBank ? { kind: "bank", ...(named ?? {}) } : null;
+    case "bank_compare":
+      return ctx.hasBank ? { kind: "bank_compare" } : null;
+    case "didox_in":
+    case "didox_sales": {
+      if (!writes) return null;
+      const span = named ?? ctx.lastDidox ?? whole;
+      return { kind: decision.task, ...span };
+    }
+    case "rates":
+      return writes
+        ? {
+            kind: "rates",
+            ...(named ?? {}),
+            ...(decision.currencies && decision.currencies.length > 0
+              ? { currencies: [...new Set(decision.currencies)] }
+              : {}),
+          }
+        : null;
+    case "balances":
+      return { kind: "balances", date: named?.to ?? today };
+    case "revaluation":
+      return { kind: "revaluation", ...whole };
+    case "item_sales": {
+      const terms = [...new Set((decision.terms ?? []).map((t) => t.trim()).filter((t) => t.length >= 2))];
+      return terms.length > 0 ? { kind: "item_sales", ...whole, terms } : null;
+    }
+    case "report": {
+      const report = decision.report;
+      if (!report) return null;
+      if (report === "bank_reconcile" && !ctx.hasBank) return null;
+      if (report === "tax_calendar") {
+        const ahead = new Date(Date.parse(today) + 45 * 86_400_000).toISOString().slice(0, 10);
+        return { kind: "report", report, from: named?.from ?? today, to: named?.to ?? ahead };
+      }
+      return { kind: "report", report, from: named?.from ?? `${year}-01-01`, to: named?.to ?? today };
+    }
+    default:
+      return null;
+  }
 }
 
 // --- The words of the answers ------------------------------------------------------------------------------

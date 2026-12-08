@@ -104,6 +104,8 @@ const Env = z.object({
     .transform((v) => v?.trim() || undefined),
   /** TD §8: default Sonnet 5.5. */
   AI_MODEL: z.string().default("claude-sonnet-5-5"),
+  /** The small model that only names the job of a message (kind "route"), whatever the policy's reasoner is. */
+  AI_ROUTER_MODEL: z.string().default("claude-haiku-4-5"),
   /**
    * How much the model thinks before each step: "high" (default) thinks the job through, for the
    * best quality on multi-step work in 1C; "low" answers and works fastest.

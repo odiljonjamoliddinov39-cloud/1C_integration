@@ -1246,8 +1246,10 @@ export const AiChatInput = z.object({
   /**
    * "import": the question came with files to enter into 1C (documents read from archives, photos,
    * spreadsheets): mostly careful transcription, so the proxy may think less (AI_IMPORT_EFFORT).
+   * "route": the app asks only which job the message names (see RouteDecision): a short prompt, one forced
+   * tool, the small model; it reads and writes nothing and is not a question of the plan.
    */
-  kind: z.enum(["import"]).optional(),
+  kind: z.enum(["import", "route"]).optional(),
   /** The app asks for the default model for this step (e.g. the user rejected the last answer). */
   escalate: z.boolean().optional(),
   /**

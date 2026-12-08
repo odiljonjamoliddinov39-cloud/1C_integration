@@ -767,6 +767,12 @@ const clean = (text: string) =>
     .replace(/[а-яёўқғҳ]/g, (c) => LATIN_OF[c] ?? c)
     .replace(/[^\p{L}\p{N}\s]/gu, " ");
 
+/**
+ * A name or a phrase in one script and one spelling (Cyrillic letters in Latin ones, no apostrophes or punctuation), so that
+ * "Булут", "bulut" and "BULUT" are the same to a search of names.
+ */
+export const latinKey = (text: string): string => clean(text).replace(/\s+/g, " ").trim();
+
 /** The first letters stand for the word, so endings do not matter ("амортизация", "амортизации"). */
 const stemOf = (word: string) => (word.length > 5 ? word.slice(0, 5) : word);
 

@@ -17,7 +17,7 @@ export const AiRoute = z.enum(["model", "template", "cache", "batch"]);
 export type AiRoute = z.infer<typeof AiRoute>;
 
 /** What a request was for. */
-export const AiFeature = z.enum(["chat", "audit", "engine"]);
+export const AiFeature = z.enum(["chat", "audit", "engine", "route"]);
 export type AiFeature = z.infer<typeof AiFeature>;
 
 export const AiPolicy = z.object({

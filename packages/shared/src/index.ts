@@ -9,6 +9,7 @@ export * from "./credits.js";
 export * from "./admin-billing.js";
 export * from "./seed-templates.js";
 export * from "./knowledge.js";
+export * from "./route.js";
 export * from "./remote.js";
 export * from "./entry-catalog.js";
 export * from "./entry-rules.js";
