@@ -16,9 +16,20 @@ const DONE_CLAIM =
 /** Whether the question asks for a change: the answer to it is held back until it is checked against what was written. */
 export const asksToWrite = (question: string): boolean => WRITE_REQUEST.test(question);
 
+/** A sentence that says no, or speaks of what was there before or what would be if: it explains, it does not claim. */
+const NOT_A_CLAIM =
+  /(hech|emas\b|yozilmagan|kiritilmagan|yo'q|(?<![\p{L}])(?:not|no|never|already|earlier|previously|before|if)(?![\p{L}])|n't|(?<![\p{L}])(?:не|нет|ни|уже|ранее|если)(?![\p{L}])|allaqachon|avval|oldin|agar)/iu;
+
+const sentencesOf = (answer: string): string[] =>
+  answer.split("\n").flatMap((line) => line.split(/(?<=[.!?;])\s+/u));
+
+/** A sentence that says a change was made. */
+const claims = (sentence: string): boolean => DONE_CLAIM.test(sentence) && !NOT_A_CLAIM.test(sentence);
+
 /**
  * The answer without the sentences that say a change was made. Said where nothing was written, they are not true, and what the
- * accountant reads (and what the model reads of its own earlier answer) must not hold them.
+ * accountant reads (and what the model reads of its own earlier answer) must not hold them. A sentence that says it was NOT done,
+ * or that something was there before, stays: it is the reason the accountant needs.
  */
 export function withoutDoneClaims(answer: string): string {
   return answer
@@ -26,7 +37,7 @@ export function withoutDoneClaims(answer: string): string {
     .map((line) =>
       line
         .split(/(?<=[.!?;])\s+/u)
-        .filter((sentence) => !DONE_CLAIM.test(sentence))
+        .filter((sentence) => !claims(sentence))
         .join(" "),
     )
     .join("\n")
@@ -36,7 +47,7 @@ export function withoutDoneClaims(answer: string): string {
 
 /** Whether the answer claims a change that did not happen. */
 export function claimsUnwritten(answer: string, question: string, wrote: boolean): boolean {
-  return !wrote && WRITE_REQUEST.test(question) && DONE_CLAIM.test(answer);
+  return !wrote && WRITE_REQUEST.test(question) && sentencesOf(answer).some(claims);
 }
 
 export function unwrittenNote(lang: Lang): string {

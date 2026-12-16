@@ -7,6 +7,9 @@ describe("the same step said again", () => {
     for (let i = 0; i < 3; i++)
       entries = applyEvent(entries, { type: "tool", name: "accounting_calc", detail: "vat" });
     entries = applyEvent(entries, { type: "tool", name: "accounting_calc", detail: "allocate" });
-    expect(entries).toHaveLength(2);
+    expect(entries).toEqual([
+      { kind: "tool", name: "accounting_calc", detail: "vat" },
+      { kind: "tool", name: "accounting_calc", detail: "allocate" },
+    ]);
   });
 });

@@ -49,6 +49,15 @@ describe("the answer without what was not done", () => {
     expect(withoutDoneClaims("Qoldiq 5 mln.")).toBe("Qoldiq 5 mln.");
   });
 
+  it("keeps a sentence that says no, or speaks of what was there before", () => {
+    const text = "Hujjat avval kiritildi. Bu safar hech narsa yaratilmadi. Provodka qilindi.";
+    expect(withoutDoneClaims(text)).toBe("Hujjat avval kiritildi. Bu safar hech narsa yaratilmadi.");
+    expect(claimsUnwritten("It was not created: the license is read-only.", "create the sale", false)).toBe(
+      false,
+    );
+    expect(claimsUnwritten("Already done earlier.", "create the sale", false)).toBe(false);
+  });
+
   it("holds back the answer to a question that asks for a change", () => {
     expect(asksToWrite("realizatsiya yarat")).toBe(true);
     expect(asksToWrite("qoldiq qancha")).toBe(false);

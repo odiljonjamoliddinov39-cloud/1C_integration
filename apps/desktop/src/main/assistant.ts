@@ -184,7 +184,7 @@ import {
   type EngineTask,
 } from "./engine-tasks.js";
 import { itemSalesText, readItemSales } from "./engine/item-sales.js";
-import { asksToWrite, claimsUnwritten, unwrittenNote, withoutDoneClaims } from "./ai/claims.js";
+import { claimsUnwritten, unwrittenNote, withoutDoneClaims } from "./ai/claims.js";
 import type { Ocr } from "./invoice/ocr.js";
 import { DIDOX_READERS, type Period, guardPeriod, lastRead, periodOf } from "./period.js";
 import { ROUTE_PAUSE_MS, ROUTE_TIMEOUT_MS, decisionOf, routeInput, worthRouting } from "./ai/route.js";
@@ -1395,12 +1395,15 @@ export class AssistantService {
     // A go-ahead answered with a plan and no work is sent back once, with a note to do the step.
     let workedThisQuestion = false;
     let nudged = false;
+    // The text of a step cut at the output limit, which the next step goes on from.
+    let carried = "";
     for (let turn = 0; turn < maxTurns; turn++) {
       const stepStarted = Date.now();
       // Read again each step: a rule the model has just saved is in force for the rest of this question.
       const policy = this.practiceOf(chat.companyId, learned, this.chatState(chat));
-      // A question that asks for a change: what the model says is shown only after it is checked against what was written.
-      const held = asksToWrite(run.question) ? { text: "" } : undefined;
+      // What the model says in a step is shown only when the step is the answer: narration before a tool call is not, and a claim that a
+      // change was made is checked against what was written.
+      const held = { text: "" };
       const answer = await this.turnWithRetries(
         {
           company: companyName,
@@ -1431,8 +1434,9 @@ export class AssistantService {
         // Never an error for the user: the model goes on where it stopped. A tool call that was
         // cut off may be incomplete, so it is not run; it still needs a result.
         const notRun = { ok: false, code: "NOT_RUN", message: "Cut off at the output limit" } as const;
-        // What was written before the cut is part of the answer that goes on.
-        if (held?.text) emit({ type: "text", text: held.text });
+        // What was written before the cut is part of the answer that goes on; a cut tool call's text was narration.
+        if (toolUses.length === 0) carried += held.text;
+        scrubClaims(history, run.trace.wrote);
         history.push({
           role: "user",
           content:
@@ -1446,7 +1450,11 @@ export class AssistantService {
         this.save(chat);
         continue;
       }
-      if (toolUses.length > 0) workedThisQuestion = true;
+      if (toolUses.length > 0) {
+        workedThisQuestion = true;
+        // A step that goes on to work: its text is not shown, and what it claims is not kept for the model to read later.
+        scrubClaims(history, run.trace.wrote);
+      }
       if (
         !workedThisQuestion &&
         !nudged &&
@@ -1472,26 +1480,20 @@ export class AssistantService {
           history.push({ role: "user", content: toolUses.map((use) => toToolResult(use.id, notRun)) });
         }
         if (answer.stopReason === "refusal") {
+          // What the model says of why it declines is shown; the error follows it.
+          if (held.text) emit({ type: "text", text: held.text });
           return this.fail(emit, "AI_REFUSED", "The assistant declined to answer this question");
         }
         // "Done" that did not happen: the program knows what was written in this question.
-        const said = answer.content.flatMap((b) => (b.type === "text" ? [b.text] : [])).join("\n");
-        if (claimsUnwritten(said, run.question, run.trace.wrote)) {
+        const shownText = carried + held.text;
+        carried = "";
+        if (claimsUnwritten(shownText, run.question, run.trace.wrote)) {
           // The sentences that say it was done are left out of what is shown and of what the model reads of its own answer later.
-          const kept = withoutDoneClaims(held?.text ?? said);
+          const kept = withoutDoneClaims(shownText);
           emit({ type: "text", text: `${kept ? `${kept}\n\n` : ""}${unwrittenNote(langOf(run.question))}` });
-          const last = history.at(-1);
-          if (last?.role === "assistant" && Array.isArray(last.content)) {
-            let first = true;
-            last.content = last.content.flatMap((b) => {
-              if (b.type !== "text") return [b];
-              if (!first) return [];
-              first = false;
-              return [{ ...b, text: withoutDoneClaims(said) || unwrittenNote(langOf(run.question)) }];
-            });
-          }
-        } else if (held?.text) {
-          emit({ type: "text", text: held.text });
+          scrubClaims(history, false, unwrittenNote(langOf(run.question)));
+        } else if (shownText) {
+          emit({ type: "text", text: shownText });
         }
         emit({ type: "done" });
         return { ok: true, data: null };
@@ -6066,4 +6068,20 @@ function caseOfWrite(object: string, move: boolean, conversion: boolean, type?: 
   if (move) return out ? "transferOut" : "transferIn";
   if (type === "bank_fee") return "fee";
   return undefined;
+}
+
+/**
+ * The last answer of the model, as the model will read it later: the sentences that say a change was made are left out when nothing
+ * was written in this question (what it says it is about to do is dropped with them: a step that has a tool call has no answer to keep).
+ */
+function scrubClaims(history: AiMessage[], wrote: boolean, whenEmpty = "…"): void {
+  if (wrote) return;
+  const last = history.at(-1);
+  if (last?.role !== "assistant" || !Array.isArray(last.content)) return;
+  const cleaned = last.content.flatMap((b) => {
+    if (b.type !== "text") return [b];
+    const text = withoutDoneClaims(String((b as { text?: unknown }).text ?? ""));
+    return text ? [{ ...b, text }] : [];
+  });
+  last.content = cleaned.length > 0 ? cleaned : [{ type: "text", text: whenEmpty }];
 }

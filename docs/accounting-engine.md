@@ -371,7 +371,7 @@ The design fills the engine from six books in phases A–G, each ending on a gat
 
 ## What the model says is checked, not shown as it comes
 
-- For a question that asks for a change (`asksToWrite`), the model's text is held until its step ends. A step that goes on to call a tool
+- The model's text is held until its step ends (for every question). A step that goes on to call a tool
   is narration ("I will create the document…") and is dropped; the final step is shown after the check: if it says a change was made and no
   card ended in an entry, the sentences that say so are left out (`withoutDoneClaims`) — also from what the model reads of its own answer
   later — and the program's line says that nothing was written.
