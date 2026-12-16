@@ -176,6 +176,7 @@ import {
   failureText,
   offlineAnswer,
   ratesText,
+  periodAnswer,
   readEngineTask,
   askPeriodText,
   revaluationText,
@@ -185,7 +186,7 @@ import {
 import { itemSalesText, readItemSales } from "./engine/item-sales.js";
 import { claimsUnwritten, unwrittenNote } from "./ai/claims.js";
 import type { Ocr } from "./invoice/ocr.js";
-import { DIDOX_READERS, type Period, guardPeriod, periodOf } from "./period.js";
+import { DIDOX_READERS, type Period, guardPeriod, lastRead, periodOf } from "./period.js";
 import { ROUTE_PAUSE_MS, ROUTE_TIMEOUT_MS, decisionOf, routeInput, worthRouting } from "./ai/route.js";
 import { anyReportText, estimateNote } from "./engine/report-text.js";
 import { DEFAULT_PROFILE, vatOn } from "./engine/tax-tables.js";
@@ -526,6 +527,8 @@ export class AssistantService {
       { kind: "user", text: text.trim(), ...(attached.info.length > 0 ? { files: attached.info } : {}) },
     ];
     if (attached.tables.length > 0) chat.tables = [...(chat.tables ?? []), ...attached.tables];
+    // The invoices this very message brought: "enter this invoice" is about them, not about every invoice the chat has held.
+    chat.newDidox = attached.didox.map(docKeyOf);
     if (attached.didox.length > 0) chat.didox = mergeDidox(chat.didox ?? [], attached.didox);
     if (attached.bank.length > 0) chat.bank = mergeBank(chat.bank ?? [], attached.bank);
     if (attached.gtd.length > 0) {
@@ -699,7 +702,9 @@ export class AssistantService {
       const task = taskFromRoute(decision, {
         hasBank: (chat.bank ?? []).length > 0,
         today,
-        lastDidox: chat.didoxPeriod,
+        lastDidox: lastRead(chat.didoxPeriod, today) ?? undefined,
+        question,
+        messagePeriod: periodOf(question, today),
       });
       return { task, groups: task ? [] : (decision.groups ?? []) };
     } catch {
@@ -724,20 +729,23 @@ export class AssistantService {
     // The answer to "which period?": the job that asked goes on with it.
     const waiting = chat.askedPeriod;
     chat.askedPeriod = undefined;
+    const taskCtx = {
+      hasBank: (chat.bank ?? []).length > 0,
+      today: new Date().toISOString(),
+      lastDidox: lastRead(chat.didoxPeriod, new Date().toISOString()) ?? undefined,
+      hasDidoxDocs: (chat.didox ?? []).some((d) => d.kind === "invoice" || d.kind === "act"),
+    };
+    // Only a message that answers the question resumes the job: one that asks for something else, says no, or is long is a new request.
     const answered =
-      waiting && Date.now() - Date.parse(waiting.at) < 6 * 3_600_000
-        ? periodOf(question, new Date().toISOString())
-        : null;
+      waiting && Date.now() - Date.parse(waiting.at) < 6 * 3_600_000 ? periodAnswer(question, taskCtx) : null;
     const task =
       named ??
       (waiting && answered ? ({ kind: waiting.job, ...answered } as EngineTask) : null) ??
-      readEngineTask(question, {
-        hasBank: (chat.bank ?? []).length > 0,
-        today: new Date().toISOString(),
-        lastDidox: chat.didoxPeriod,
-        hasDidoxDocs: (chat.didox ?? []).some((d) => d.kind === "invoice" || d.kind === "act"),
-      });
+      readEngineTask(question, taskCtx);
     if (!task) return null;
+    // The stretch a Didox job reads is the one that holds for the follow-ups too.
+    if (task.kind === "didox_in" || task.kind === "didox_sales")
+      chat.framePeriod = { from: task.from, to: task.to };
     const lang = langOf(question);
     const title = (what: { ru: string; uz: string; en: string }, from?: string, to?: string) =>
       `${what[lang]}${from && to ? ` ${from} – ${to}` : ""}`;
@@ -820,7 +828,10 @@ export class AssistantService {
       }
       case "ask_period": {
         chat.askedPeriod = { job: task.job, at: new Date().toISOString() };
-        journal(ENGINE_TOOL.didox_in, "awaiting_approval");
+        journal(
+          task.job === "didox_sales" ? ENGINE_TOOL.didox_sales : ENGINE_TOOL.didox_in,
+          "awaiting_approval",
+        );
         return this.reply(chat, askPeriodText(lang), emit);
       }
       case "didox_files": {
@@ -828,7 +839,10 @@ export class AssistantService {
         // own documents. A document that is neither (another company's, an INN misread) or both (the company's own to itself)
         // is for the model to look at.
         const own = this.deps.store.company(chat.companyId).inn;
-        const docs = (chat.didox ?? []).filter((d) => d.kind === "invoice" || d.kind === "act");
+        const fresh = new Set(chat.newDidox ?? []);
+        const docs = (chat.didox ?? []).filter(
+          (d) => (d.kind === "invoice" || d.kind === "act") && (fresh.size === 0 || fresh.has(docKeyOf(d))),
+        );
         const toOwn = (d: DidoxDocument) => d.buyer.tin === own && d.seller.tin !== own;
         const byOwn = (d: DidoxDocument) => d.seller.tin === own && d.buyer.tin !== own;
         if (docs.some((d) => !toOwn(d) && !byOwn(d))) return null;
@@ -1927,20 +1941,25 @@ export class AssistantService {
     }
     // A read of Didox stays inside the period the accountant asked for; with none named it is not a whole year.
     let periodNote: string | undefined;
+    let bounds: Period | undefined;
     if (DIDOX_READERS.has(use.name)) {
-      const data = input.data as { from?: string; to?: string };
+      const data = input.data as { from?: string; to?: string; report?: string };
       const guarded = guardPeriod(use.name, data, {
         frame: run.frame,
-        last: chat.didoxPeriod ?? null,
+        last: lastRead(chat.didoxPeriod, new Date().toISOString()),
         today: new Date().toISOString(),
       });
       if (!guarded.ok) return { ok: false, code: guarded.code, message: guarded.message };
       if (guarded.from !== undefined) data.from = guarded.from;
       if (guarded.to !== undefined) data.to = guarded.to;
       periodNote = guarded.note;
+      bounds = guarded.filter;
     }
     if (isProposalTool(use.name))
-      return withNote(await this.propose(chat, use.name, input.data, emit, signal), periodNote);
+      return withNote(
+        await this.propose(chat, use.name, input.data, emit, signal, undefined, bounds),
+        periodNote,
+      );
     // The cost stop: a question that keeps reading 1C without writing is exploring. Past the budget the model is told
     // to answer with what it has or ask, so that no question can run for an hour and use the day's limit.
     if (use.name === "run_query" || use.name === "describe_objects" || use.name === "get_object") {
@@ -2062,6 +2081,8 @@ export class AssistantService {
     emit: Emit,
     signal: AbortSignal,
     origins?: DidoxOrigin[],
+    /** The stretch the documents of the chat are held to, for a Didox proposal that names no dates of its own. */
+    bounds?: Period,
   ): Promise<ToolResult> {
     const companyId = chat.companyId;
     const session = await this.deps.session.view();
@@ -2073,10 +2094,10 @@ export class AssistantService {
       };
     }
     if (tool === "propose_didox_sales") {
-      return this.proposeDidoxSales(chat, input as DidoxSalesInput, emit, signal);
+      return this.proposeDidoxSales(chat, input as DidoxSalesInput, emit, signal, bounds);
     }
     if (tool === "propose_didox_invoices") {
-      return this.proposeDidox(chat, input as DidoxInvoicesInput, emit, signal);
+      return this.proposeDidox(chat, input as DidoxInvoicesInput, emit, signal, bounds);
     }
     if (tool === "propose_bank_payments") {
       return this.proposeBank(chat, input as BankPaymentsInput, emit, signal);
@@ -3729,6 +3750,7 @@ export class AssistantService {
     input: DidoxInvoicesInput,
     emit: Emit,
     signal: AbortSignal,
+    bounds?: Period,
   ): Promise<ToolResult> {
     // A period: the documents are read from Didox here, in the same step, instead of by a step of the model first.
     let didoxRead: unknown;
@@ -3772,8 +3794,8 @@ export class AssistantService {
       (d) =>
         (!wanted || wanted.has(didoxKey(d))) &&
         !done.has(didoxKey(d)) &&
-        (!input.from || d.date >= input.from) &&
-        (!input.to || d.date <= input.to),
+        (!(input.from ?? bounds?.from) || d.date >= (input.from ?? (bounds?.from as string))) &&
+        (!(input.to ?? bounds?.to) || d.date <= (input.to ?? (bounds?.to as string))),
     );
     if (docs.length === 0) {
       return {
@@ -3868,6 +3890,7 @@ export class AssistantService {
     input: DidoxSalesInput,
     emit: Emit,
     signal: AbortSignal,
+    bounds?: Period,
   ): Promise<ToolResult> {
     const own = this.deps.store.company(chat.companyId).inn;
     emit({ type: "tool", name: "propose_didox_sales", detail: describe("propose_didox_sales", input) });
@@ -3918,8 +3941,8 @@ export class AssistantService {
         (d.kind === "invoice" || d.kind === "act") &&
         (!wanted || wanted.has(didoxKey(d))) &&
         !done.has(didoxKey(d)) &&
-        (!input.from || d.date >= input.from) &&
-        (!input.to || d.date <= input.to),
+        (!(input.from ?? bounds?.from) || d.date >= (input.from ?? (bounds?.from as string))) &&
+        (!(input.to ?? bounds?.to) || d.date <= (input.to ?? (bounds?.to as string))),
     );
     if (docs.length === 0) {
       return {
@@ -5865,9 +5888,11 @@ function withNote(result: ToolResult, note: string | undefined): ToolResult {
   return { ...result, data: { ...(result.data as Record<string, unknown>), periodNote: note } };
 }
 
+/** A seller's number can come again on another day: the id (else the date) tells two documents apart. */
+const docKeyOf = (d: DidoxDocument) => `${d.kind}|${d.seller.tin}/${d.number}|${d.id || d.date}`;
+
 function mergeDidox(before: DidoxDocument[], added: DidoxDocument[]): DidoxDocument[] {
-  // A seller's number can come again on another day: the id (else the date) tells two documents apart.
-  const key = (d: DidoxDocument) => `${d.kind}|${d.seller.tin}/${d.number}|${d.id || d.date}`;
+  const key = docKeyOf;
   const map = new Map(before.map((d) => [key(d), d]));
   for (const d of added) map.set(key(d), d);
   return [...map.values()];

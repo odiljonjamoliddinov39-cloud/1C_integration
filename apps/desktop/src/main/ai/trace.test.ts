@@ -42,3 +42,32 @@ describe("traces of questions about a counterparty", () => {
     expect(a.learnable?.query).toBe(b.learnable?.query);
   });
 });
+
+describe("what counts as a write", () => {
+  const card = (status: string, applied = 1) => {
+    const trace = new TraceBuilder();
+    trace.propose(
+      "propose_changes",
+      {},
+      { ok: true, data: { status, applied: Array.from({ length: applied }, (_, n) => ({ n })) } },
+    );
+    return trace;
+  };
+
+  it("counts a card that ended in an entry", () => {
+    expect(card("done").wrote).toBe(true);
+    expect(card("created").wrote).toBe(true);
+  });
+
+  it("does not count a card that found it already there, was declined, or had nothing to do", () => {
+    for (const status of [
+      "already_exists",
+      "nothing_marked",
+      "declined_by_user",
+      "needs_attention",
+      "all_entered",
+    ])
+      expect(card(status).wrote).toBe(false);
+    expect(card("done", 0).wrote).toBe(false);
+  });
+});

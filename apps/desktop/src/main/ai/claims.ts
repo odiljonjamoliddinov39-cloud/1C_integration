@@ -11,7 +11,7 @@ const WRITE_REQUEST =
 
 /** The answer says a change was made. */
 const DONE_CLAIM =
-  /(kiritildi|kiritdim|kiritib\s+qo'?ydim|yaratildi|yaratdim|o'tkazildi|o'tkazdim|provodka\s+qildim|bajarildi|bajardim|saqlandi|o'chirildi|o'chirdim|tuzatildi|tuzatdim|yozildi|qo'shildi|qo'shdim|введен|введён|создан|создал|проведен|проведён|провел|выполнен|выполнил|сохранен|удален|удалил|исправлен|исправил|записан|внесен|внесён|добавлен|(?:was|were|has been|have been|is now|are now)\s+(?:entered|created|posted|saved|deleted|fixed|written|done|completed)|(?<![\p{L}])(?:i|we)\s+(?:entered|created|posted|saved|deleted|fixed|wrote|completed))/iu;
+  /((?<![\p{L}])(?:done|created|готово|bajarildi)(?![\p{L}])|kiritildi|kiritdim|kiritib\s+qo'?ydim|yaratildi|yaratdim|o'tkazildi|o'tkazdim|provodka\s+qildim|bajarildi|bajardim|saqlandi|o'chirildi|o'chirdim|tuzatildi|tuzatdim|yozildi|qo'shildi|qo'shdim|введен|введён|создан|создал|проведен|проведён|провел|выполнен|выполнил|сохранен|удален|удалил|исправлен|исправил|записан|внесен|внесён|добавлен|(?:was|were|has been|have been|is now|are now)\s+(?:entered|created|posted|saved|deleted|fixed|written|done|completed)|(?<![\p{L}])(?:i|we)\s+(?:entered|created|posted|saved|deleted|fixed|wrote|completed))/iu;
 
 /** Whether the answer claims a change that did not happen. */
 export function claimsUnwritten(answer: string, question: string, wrote: boolean): boolean {

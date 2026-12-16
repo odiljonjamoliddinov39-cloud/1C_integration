@@ -7,6 +7,9 @@ describe("an answer that says a change was made when none was", () => {
     expect(claimsUnwritten("Hujjat 1C ga kiritildi.", "bu fakturani kirit", false)).toBe(true);
     expect(claimsUnwritten("Документ создан и проведен.", "создай реализацию", false)).toBe(true);
     expect(claimsUnwritten("The invoice was created in 1C.", "create the sale", false)).toBe(true);
+    expect(claimsUnwritten("Done", "create the sale", false)).toBe(true);
+    expect(claimsUnwritten("Created.", "create the sale", false)).toBe(true);
+    expect(claimsUnwritten("Готово", "создай реализацию", false)).toBe(true);
     expect(
       claimsUnwritten(
         "Realizatsiya yaratdim, qoralama Didoxda.",

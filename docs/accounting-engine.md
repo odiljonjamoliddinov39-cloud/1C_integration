@@ -180,6 +180,19 @@ the year. Now:
 - The prompt says it in words too: do exactly what was asked, a request about one document is about that document, never read a period
   nobody named, say "entered" only when a card ended in an entry.
 
+Found in a real chat (a sale written for a customer, then "make the draft in Didox"):
+
+- **"Didoxga qoralama yarat" / "Didoxdan yubor" is not a reading of Didox.** A message with a draft or sending word (`OUTBOUND`) is
+  never the job that enters Didox documents into 1C, from the words or from the small model; it goes to the model with the document.
+  The small model's own dates are not taken for Didox jobs either: the period is the message's own, else the last read of the chat,
+  else the program asks.
+- **A message that asks to make a document is no report.** "...realizatsiya faktura yozib ber" with goods named is not `item_sales`.
+- **"Enter this invoice" works on the invoices that message brought** (`chat.newDidox`), not on every invoice the chat has held.
+- **A period answer is a short message that asks nothing else** (`periodAnswer`): "oktyabr", "2024"; "oktyabr, kiritma" and a message
+  with a job of its own are new requests. A year-so-far read from before is not reused as a named period (`lastRead`).
+- The model is told: no menu of next steps, a bare "ha" answers only what was asked, no bulk delete/post/send on a bare yes, and a card
+  whose count differs from what was agreed is said so first.
+
 ## The engine's own database (seeded), so the model is only the small part
 
 The work is split in tiers, the cheapest that can do it first:

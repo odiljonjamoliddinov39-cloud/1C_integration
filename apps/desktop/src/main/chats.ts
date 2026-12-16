@@ -51,6 +51,8 @@ export interface StoredChat extends ChatSummary {
   pending?: PendingChoice;
   /** The program asked for which period to read Didox (the message named none): the job waits for the answer. */
   askedPeriod?: { job: "didox_in" | "didox_sales"; at: string };
+  /** The invoices the last message brought (keys), so that "enter this one" works on them and not on all the chat holds. */
+  newDidox?: string[];
   /** The period the accountant last named in this chat: what the reads of a follow-up ("давом эт", "ҳа") stay inside. */
   framePeriod?: { from: string; to: string };
 }

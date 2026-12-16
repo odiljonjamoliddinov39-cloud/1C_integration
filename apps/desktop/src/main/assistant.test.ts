@@ -6571,16 +6571,125 @@ describe("the program does not read a stretch nobody asked for", () => {
     expect(lastChat(t)).not.toContain("qaysi davr uchun");
   });
 
+  /** The Didox stand-in with the company's Didox settings, and the list requests it saw (the dates the program really asked for). */
+  const withDidox = (script: Parameters<typeof setup>[0]) => {
+    const server = new FakeDidox();
+    const eimzo = new FakeEImzo();
+    eimzo.certificates = [
+      {
+        disk: "D",
+        path: "/k",
+        name: "key1",
+        alias:
+          "1.2.860.3.16.1.1=302936161,CN=ИВАНОВ ИВАН,O=FIDES PROJECTS XK,SERIALNUMBER=5A3C0F11,VALIDFROM=2025.01.01 00:00:00,VALIDTO=2099.01.01 23:59:59",
+      },
+    ];
+    const t = setup(script, "active", undefined, {
+      eimzo: new EImzoClient({ connect: eimzo.connect }),
+      fetch: server.fetch,
+    });
+    t.store.setAiEnabled(t.company.id, true);
+    t.store.setDidox(t.company.id, { baseUrl: "https://didox.test/", serialNumber: "5A3C0F11" });
+    return { ...t, server };
+  };
+
+  const factura = (number: string, date: string, sellerTin: string, buyerTin: string) => ({
+    facturadoc: { facturano: number, facturadate: date },
+    sellertin: sellerTin,
+    seller: { name: `SELLER ${sellerTin}` },
+    buyertin: buyerTin,
+    buyer: { name: `BUYER ${buyerTin}` },
+    productlist: {
+      hasvat: false,
+      products: [
+        {
+          ordno: 1,
+          name: "Suv",
+          count: "1",
+          summa: "1000.00",
+          deliverysum: "1000.00",
+          vatrate: 0,
+          vatsum: 0,
+          deliverysumwithvat: "1000.00",
+        },
+      ],
+    },
+  });
+  /** Didox holds one invoice of January and one of October, both addressed to the company. */
+  const twoMonths = (t: ReturnType<typeof withDidox>) => {
+    const inn = t.base.organizations[0]!.inn;
+    t.server.documents = [
+      {
+        id: "jan",
+        doctype: "002",
+        status: 3,
+        owner: 0,
+        json: factura("JAN", "2026-01-09", "111111111", inn),
+      },
+      {
+        id: "oct",
+        doctype: "002",
+        status: 3,
+        owner: 0,
+        json: factura("OCT", "2026-10-09", "111111111", inn),
+      },
+    ];
+  };
+  const keptNumbers = (t: ReturnType<typeof withDidox>, chatId: string) =>
+    t.chats.load(t.company.id, chatId)?.didox?.map((d) => d.number);
+
   it("holds the model's read of Didox to the period named, and says so", async () => {
-    const t = setup([
+    const t = withDidox([
       toolCall("fetch_didox_documents", { from: "2026-01-01", to: "2026-12-16" }),
       finish("Tayyor"),
     ]);
-    t.store.setAiEnabled(t.company.id, true);
+    twoMonths(t);
     await t.assistant.send({ companyId: t.company.id, text: "oktyabr oyidagi fakturalarni ko'rib chiq" });
-    // Didox is not connected here: the tool answers that, after the period was held (no refusal of the read).
-    expect(toldBack(t)).not.toContain("PERIOD_NOT_NAMED");
-    expect(toldBack(t)).not.toContain("OUTSIDE_PERIOD");
+    // The year was asked for; only October was read, and the model was told so.
+    expect(keptNumbers(t, t.chats.list(t.company.id)[0]!.id)).toEqual(["OCT"]);
+    expect(toldBack(t)).toContain("the period the accountant named");
+  });
+
+  it("holds a follow-up that names nothing to the period of the last read, not the year", async () => {
+    const t = withDidox([toolCall("fetch_didox_documents", {}), finish("OK")]);
+    twoMonths(t);
+    const id = "00000000-0000-4000-8000-000000000002";
+    t.chats.save({
+      id,
+      companyId: t.company.id,
+      title: "x",
+      createdAt: new Date().toISOString(),
+      updatedAt: new Date().toISOString(),
+      messages: [],
+      entries: [],
+      didoxPeriod: { from: "2026-10-01", to: "2026-10-31" },
+    } as never);
+    await t.assistant.send({ companyId: t.company.id, text: "yana qara", chatId: id });
+    expect(keptNumbers(t, id)).toEqual(["OCT"]);
+  });
+
+  it("does not read Didox for a message that asks for a draft in Didox from a document of 1C", async () => {
+    const t = withDidox([finish("Qaysi hujjat?")]);
+    await t.assistant.send({
+      companyId: t.company.id,
+      text: "Xozirgina yozgan realizatsiya fakturani Didoxga qoralama yarat",
+    });
+    expect(t.server.requests).toHaveLength(0);
+    // The model got it (no engine job read Didox for the year).
+    expect(t.proxy.requests.length).toBeGreaterThan(0);
+  });
+
+  it("does not take 'oktyabr, kiritma' for the answer to which period", async () => {
+    const t = setup([finish("Tushunarli")]);
+    t.store.setAiEnabled(t.company.id, true);
+    await t.assistant.send({ companyId: t.company.id, text: "Didoxdan fakturalarni kirit" });
+    expect(t.proxy.requests).toHaveLength(0);
+    await t.assistant.send({
+      companyId: t.company.id,
+      text: "oktyabr, kiritma",
+      chatId: t.chats.list(t.company.id)[0]!.id,
+    });
+    expect(t.proxy.requests.length).toBeGreaterThan(0);
   });
 
   it("refuses the model's read of the year so far when no period was named, and sends it to ask", async () => {

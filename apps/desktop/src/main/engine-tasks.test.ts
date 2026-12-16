@@ -7,6 +7,7 @@ import {
   calcText,
   periodIn,
   ratesText,
+  periodAnswer,
   readEngineTask,
   revaluationText,
   taskFromRoute,
@@ -341,13 +342,35 @@ describe("the job the router named, checked", () => {
     expect(taskFromRoute({ task: "didox_in" }, here)).toBeNull();
     expect(taskFromRoute({ task: "didox_sales" }, here)).toBeNull();
     expect(taskFromRoute({ task: "rates" }, here)).toBeNull();
+    // The period is the one the message itself names; the dates the small model gives are not taken for Didox.
+    const named2024 = { from: "2024-01-01", to: "2024-12-31" };
     expect(
-      taskFromRoute({ task: "didox_sales", enter: true, from: "2024-01-01", to: "2024-12-31" }, here),
-    ).toEqual({
-      kind: "didox_sales",
-      from: "2024-01-01",
-      to: "2024-12-31",
+      taskFromRoute(
+        { task: "didox_sales", enter: true, ...named2024 },
+        { ...here, question: "2024 yil sotuvlarni kirit", messagePeriod: named2024 },
+      ),
+    ).toEqual({ kind: "didox_sales", ...named2024 });
+    expect(taskFromRoute({ task: "didox_sales", enter: true, ...named2024 }, here)).toEqual({
+      kind: "ask_period",
+      job: "didox_sales",
     });
+    expect(
+      taskFromRoute(
+        { task: "didox_sales", enter: true, ...named2024 },
+        { ...here, lastDidox: { from: "2026-10-01", to: "2026-10-31" }, messagePeriod: null },
+      ),
+    ).toEqual({ kind: "didox_sales", from: "2026-10-01", to: "2026-10-31" });
+    // A message that sends to Didox, or says no to entering, is no reading of Didox.
+    for (const question of ["Didoxga qoralama yarat", "Didoxdan yubor", "kiritma, faqat qoralama"])
+      expect(
+        taskFromRoute({ task: "didox_sales", enter: true }, { ...here, question, messagePeriod: named2024 }),
+      ).toBeNull();
+    expect(
+      taskFromRoute(
+        { task: "item_sales", terms: ["kamola"] },
+        { ...here, question: "Kamola farmga olingan tovarlarga qarab realizatsiya faktura yozib ber" },
+      ),
+    ).toBeNull();
     // No period: the one the chat read last, else the year so far.
     const last = { from: "2023-01-01", to: "2023-12-31" };
     expect(taskFromRoute({ task: "didox_in", enter: true }, { ...here, lastDidox: last })).toEqual({
@@ -485,5 +508,30 @@ describe("the period of a message, in the words accountants use", () => {
       from: "2026-10-01",
       to: "2026-10-31",
     });
+  });
+});
+
+describe("what is no reading of Didox, and the answer to which period", () => {
+  const ctx = { hasBank: false, today: "2026-12-16" };
+
+  it("does not read Didox for a draft or a sending, whatever the period", () => {
+    for (const text of [
+      "Didoxga qoralama yarat",
+      "Xozirgina yozgan realizatsiya fakturani Didoxga qoralama yarat",
+      "Kirit, proveden qil va Didoxdan yubor",
+      "создай черновик в Didox",
+    ])
+      expect(
+        readEngineTask(text, { ...ctx, lastDidox: { from: "2026-10-01", to: "2026-10-31" } }),
+      ).toBeNull();
+  });
+
+  it("takes a short message with a period as the answer, and nothing else", () => {
+    expect(periodAnswer("oktyabr", ctx)).toEqual({ from: "2026-10-01", to: "2026-10-31" });
+    expect(periodAnswer("2024", ctx)).toEqual({ from: "2024-01-01", to: "2024-12-31" });
+    expect(periodAnswer("oktyabr, kiritma", ctx)).toBeNull();
+    expect(periodAnswer("oktyabr uchun foyda va zararni ko'rsat", ctx)).toBeNull();
+    expect(periodAnswer("ha", ctx)).toBeNull();
+    expect(periodAnswer("o".repeat(200) + " oktyabr", ctx)).toBeNull();
   });
 });

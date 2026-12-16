@@ -66,6 +66,12 @@ const ENTER =
 // "Do not enter", "kiritma", "не вводи": the same verb said against.
 const NOT_ENTER =
   /(kiritma|kirgizma|kiritmang|киритма|киритманг|не\s+(вводи|вноси|заноси|загружай|надо|нужно|вводить|вносить)|ne\s+vvod|don'?t|do\s+not|kerak\s+emas|керак\s+эмас|qilma|қилма)/u;
+// "Create a draft in Didox", "send via Didox": the work goes OUT to Didox from a document of 1C, so it is no reading of Didox.
+const OUTBOUND =
+  /(qoralama|қоралама|черновик|draft|yubor|юбор|отправ|\bsend\b|didoxga|didoxda\s+(?:yarat|qil|tuz|chiqar)|в\s+дидокс|на\s+дидокс|to\s+didox)/u;
+// Words that ask to make something ("yozib ber", "yarat", "создай"): a message with them is no question for a report.
+const MAKE =
+  /(yozib\s+ber|\byoz\b|yarat|tuz\b|tuzib|chiqar|kirit|йозиб\s+бер|ярат|создай|создать|выпиши|выписать|напиши|сделай|оформи|\bcreate\b|\bmake\b|\bwrite\b|\bissue\b|\bdraft\b)/u;
 const SALES =
   /(sotuv|сотув|реал[иь]?[зц]|продаж|chiquvchi|chikuvchi|чиқувчи|чикувчи|исходящ|выставлен|chiqarilgan|chikarilgan|чиқарилган|чикарилган|issued|sales)/u;
 const RECEIPTS =
@@ -259,7 +265,7 @@ export function readEngineTask(
     if (!ctx.hasBank || (INVOICE_WORDS.test(t) && !STATEMENT.test(t))) return { kind: "didox_files", side };
     if (!STATEMENT.test(t) && !DIDOX.test(t)) return null;
   }
-  if (DIDOX.test(t) && enter) {
+  if (DIDOX.test(t) && enter && !OUTBOUND.test(t)) {
     // No period named: the one of the last Didox read in this chat (a follow-up about the same stretch); else the program asks,
     // it never takes the year so far on its own.
     const job = SALES.test(t) ? "didox_sales" : "didox_in";
@@ -300,9 +306,17 @@ export function readEngineTask(
  */
 export function taskFromRoute(
   decision: RouteDecision,
-  ctx: { hasBank: boolean; today: string; lastDidox?: { from: string; to: string } | undefined },
+  ctx: {
+    hasBank: boolean;
+    today: string;
+    lastDidox?: { from: string; to: string } | undefined;
+    /** The message itself, and the period its own words name: what the decision is checked against. */
+    question?: string;
+    messagePeriod?: { from: string; to: string } | null;
+  },
 ): EngineTask | null {
   const today = todayOf(ctx.today);
+  const said = norm(ctx.question ?? "");
   const year = today.slice(0, 4);
   // A real calendar day: "2025-02-31" would be taken by Date.parse as March 3rd.
   const valid = (d: string | undefined) =>
@@ -332,7 +346,11 @@ export function taskFromRoute(
     case "didox_in":
     case "didox_sales": {
       if (!writes) return null;
-      const span = named ?? ctx.lastDidox;
+      // Work that goes out to Didox (a draft, a sending), or entering said against, is no reading of Didox.
+      if (OUTBOUND.test(said) || NOT_ENTER.test(said)) return null;
+      // The stretch is the one the message names, else the one last read in this chat. The dates the small model gives are not
+      // taken: it may have filled in a period nobody wrote.
+      const span = ctx.messagePeriod ?? ctx.lastDidox;
       return span ? { kind: decision.task, ...span } : { kind: "ask_period", job: decision.task };
     }
     case "rates":
@@ -350,6 +368,8 @@ export function taskFromRoute(
     case "revaluation":
       return { kind: "revaluation", ...whole };
     case "item_sales": {
+      // A report is read; a message that asks to make a document is not a question for it.
+      if (MAKE.test(said)) return null;
       const terms = [...new Set((decision.terms ?? []).map((t) => t.trim()).filter((t) => t.length >= 2))];
       return terms.length > 0 ? { kind: "item_sales", ...whole, terms } : null;
     }
@@ -867,4 +887,19 @@ export function postingsText(data: unknown, lang: Lang): string {
     lines.push(w.noLedger((d.accountsWithoutLedger ?? []).join(", ")));
   lines.push(w.source);
   return lines.join("\n");
+}
+
+/**
+ * The answer to "which period?": a short message that names a period and asks for nothing else. A message that asks for another job
+ * of its own, says no ("kiritma"), or is long is a new request, not the answer.
+ */
+export function periodAnswer(
+  text: string,
+  ctx: Parameters<typeof readEngineTask>[1],
+): { from: string; to: string } | null {
+  const t = norm(text);
+  if (t.trim().length > 160 || NOT_ENTER.test(t)) return null;
+  const period = periodOf(t, ctx.today);
+  if (!period) return null;
+  return readEngineTask(text, ctx) ? null : period;
 }
