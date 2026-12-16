@@ -53,12 +53,23 @@ describe("the jobs the program does by itself", () => {
     expect(readEngineTask("Didox sotuvlarini 2024 yil kirit", noBank)).toMatchObject({ kind: "didox_sales" });
     // "Issued", "outgoing" and the sale as the accountants spell them (no accents, a typo) are the company's own documents.
     for (const text of [
-      "чикарилган фактураларни дидоксдан кирит",
-      "Didoxdan chiqarilgan fakturalarni kirit",
-      "чикувчи хужжатларни дидоксдан кирит",
+      "2020 йил чикарилган фактураларни дидоксдан кирит",
+      "Didoxdan oktyabrdagi chiqarilgan fakturalarni kirit",
+      "2024 йил чикувчи хужжатларни дидоксдан кирит",
       "2020 йилдаги реалиця хужжатларини 1 с га кирит дидокдан",
     ])
       expect(readEngineTask(text, noBank)).toMatchObject({ kind: "didox_sales" });
+    // No period in the message and none read before: the program asks, it does not take the year so far.
+    for (const text of [
+      "чикарилган фактураларни дидоксдан кирит",
+      "Didoxdan chiqarilgan fakturalarni kirit",
+      "Didoxdan fakturalarni kirit",
+    ])
+      expect(readEngineTask(text, noBank)).toMatchObject({ kind: "ask_period" });
+    expect(readEngineTask("Didoxdan chiqarilgan fakturalarni kirit", noBank)).toEqual({
+      kind: "ask_period",
+      job: "didox_sales",
+    });
     // No period in the message: the one of the last Didox read in this chat; a period named wins.
     expect(
       readEngineTask("чикарилган фактураларни дидоксдан кирит", {
@@ -343,10 +354,14 @@ describe("the job the router named, checked", () => {
       kind: "didox_in",
       ...last,
     });
+    // No period named and none read before: the program asks which, it does not take the year so far.
     expect(taskFromRoute({ task: "didox_in", enter: true }, here)).toEqual({
-      kind: "didox_in",
-      from: "2026-01-01",
-      to: "2026-12-08",
+      kind: "ask_period",
+      job: "didox_in",
+    });
+    expect(taskFromRoute({ task: "didox_sales", enter: true }, here)).toEqual({
+      kind: "ask_period",
+      job: "didox_sales",
     });
     expect(taskFromRoute({ task: "rates", enter: true, currencies: ["USD", "USD"] }, here)).toEqual({
       kind: "rates",
@@ -434,5 +449,41 @@ describe("entering the invoices in the chat", () => {
     expect(readEngineTask("выписку введи", both)).toMatchObject({ kind: "bank" });
     // Neither invoices nor a statement of Didox: the statement alone, as before.
     expect(readEngineTask("kirit", { ...ctx, hasBank: true })).toMatchObject({ kind: "bank" });
+  });
+});
+
+describe("the period of a message, in the words accountants use", () => {
+  const now = { hasBank: false, today: "2026-12-16T10:00:00Z" };
+
+  it("is read for the jobs of Didox: a month, a day, last month, a quarter", () => {
+    expect(readEngineTask("Didoxdan oktyabr oyidagi fakturalarni kirit", now)).toEqual({
+      kind: "didox_in",
+      from: "2026-10-01",
+      to: "2026-10-31",
+    });
+    expect(readEngineTask("дидокдан 15.10.2026 даги ҳужжатни кирит", now)).toEqual({
+      kind: "didox_in",
+      from: "2026-10-15",
+      to: "2026-10-15",
+    });
+    expect(readEngineTask("Didox sotuvlarini o'tgan oy kirit", now)).toEqual({
+      kind: "didox_sales",
+      from: "2026-11-01",
+      to: "2026-11-30",
+    });
+    expect(readEngineTask("Didox 1-chorak kirimlarini kirit", now)).toEqual({
+      kind: "didox_in",
+      from: "2026-01-01",
+      to: "2026-03-31",
+    });
+  });
+
+  it("is read for the statements too: October's result, not the year so far", () => {
+    expect(readEngineTask("oktyabr oyi moliyaviy natijasini ko'rsat", now)).toMatchObject({
+      kind: "report",
+      report: "result",
+      from: "2026-10-01",
+      to: "2026-10-31",
+    });
   });
 });

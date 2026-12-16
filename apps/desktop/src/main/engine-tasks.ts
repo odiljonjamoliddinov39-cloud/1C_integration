@@ -7,6 +7,7 @@
  */
 import { type RouteDecision, searchKnowledge } from "@platform/shared";
 
+import { periodOf } from "./period.js";
 import type { Lang } from "./router.js";
 
 export type ReportKind =
@@ -28,6 +29,8 @@ export type EngineTask =
   | { kind: "bank"; from?: string; to?: string }
   | { kind: "didox_in"; from: string; to: string }
   | { kind: "didox_sales"; from: string; to: string }
+  /** Didox is to be read for a period the message does not name: the program asks which, it does not take the year. */
+  | { kind: "ask_period"; job: "didox_in" | "didox_sales" }
   /**
    * The documents already in the chat (files attached, or read from Didox before): the received ones as receipts, the issued
    * ones as sales; the message may name one side.
@@ -212,7 +215,7 @@ export function readEngineTask(
 ): EngineTask | null {
   const t = norm(text);
   if (t.trim().length > 400) return null;
-  const period = periodIn(t);
+  const period = periodOf(t, ctx.today);
   const year = todayOf(ctx.today).slice(0, 4);
   const whole = period ?? { from: `${year}-01-01`, to: todayOf(ctx.today) };
 
@@ -257,9 +260,11 @@ export function readEngineTask(
     if (!STATEMENT.test(t) && !DIDOX.test(t)) return null;
   }
   if (DIDOX.test(t) && enter) {
-    // No period named: the one of the last Didox read in this chat (a follow-up about the same stretch), else the year so far.
-    const span = period ?? ctx.lastDidox ?? whole;
-    return SALES.test(t) ? { kind: "didox_sales", ...span } : { kind: "didox_in", ...span };
+    // No period named: the one of the last Didox read in this chat (a follow-up about the same stretch); else the program asks,
+    // it never takes the year so far on its own.
+    const job = SALES.test(t) ? "didox_sales" : "didox_in";
+    const span = period ?? ctx.lastDidox;
+    return span ? { kind: job, ...span } : { kind: "ask_period", job };
   }
   if (ctx.hasBank && enter && (STATEMENT.test(t) || !DIDOX.test(t)))
     return { kind: "bank", ...(period ?? {}) };
@@ -327,8 +332,8 @@ export function taskFromRoute(
     case "didox_in":
     case "didox_sales": {
       if (!writes) return null;
-      const span = named ?? ctx.lastDidox ?? whole;
-      return { kind: decision.task, ...span };
+      const span = named ?? ctx.lastDidox;
+      return span ? { kind: decision.task, ...span } : { kind: "ask_period", job: decision.task };
     }
     case "rates":
       return writes
@@ -361,6 +366,15 @@ export function taskFromRoute(
     default:
       return null;
   }
+}
+
+/** The question the program asks when Didox is to be read and the message names no period. */
+export function askPeriodText(lang: Lang): string {
+  return lang === "ru"
+    ? "За какой период читать Didox? Напишите, например: «октябрь», «с 1.10.2026 по 15.10.2026», «прошлый месяц», «15.10.2026». Весь год сам не беру."
+    : lang === "en"
+      ? "Which period should I read Didox for? For example: “October”, “1.10.2026 – 15.10.2026”, “last month”, “15.10.2026”. I do not take the whole year on my own."
+      : "Didox'ni qaysi davr uchun o'qiyin? Masalan: «oktyabr», «1.10.2026 dan 15.10.2026 gacha», «o'tgan oy», «15.10.2026». Butun yilni o'zim olmayman.";
 }
 
 // --- The words of the answers ------------------------------------------------------------------------------

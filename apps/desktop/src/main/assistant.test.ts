@@ -6525,3 +6525,112 @@ describe("entering the invoices attached to the chat, with no model step", () =>
     expect(said).toMatch(/Didox/);
   });
 });
+
+describe("the program does not read a stretch nobody asked for", () => {
+  const lastChat = (t: ReturnType<typeof setup>) =>
+    JSON.stringify(t.chats.load(t.company.id, t.chats.list(t.company.id)[0]!.id)?.messages.at(-1));
+  /** What the window shows of the chat (its entries), where the program's own line is. */
+  const shown = (t: ReturnType<typeof setup>) =>
+    JSON.stringify(t.chats.load(t.company.id, t.chats.list(t.company.id)[0]!.id)?.entries);
+  const toolCall = (name: string, input: unknown) => () => [
+    {
+      type: "message" as const,
+      stopReason: "tool_use",
+      content: [{ type: "tool_use", id: "t1", name, input }],
+    },
+  ];
+  const finish = (text: string) => () => [
+    { type: "text" as const, text },
+    { type: "message" as const, stopReason: "end_turn", content: [{ type: "text", text }] },
+  ];
+  const toldBack = (t: ReturnType<typeof setup>) => JSON.stringify(t.proxy.requests[1]?.messages.at(-1));
+
+  it("asks which period when Didox is to be read and the message names none; the answer goes on with the job", async () => {
+    const t = setup([]);
+    t.store.setAiEnabled(t.company.id, true);
+    await t.assistant.send({ companyId: t.company.id, text: "Didoxdan fakturalarni kirit" });
+    expect(t.proxy.requests).toHaveLength(0);
+    expect(lastChat(t)).toContain("qaysi davr uchun");
+    expect(t.store.operations(t.company.id)[0]).toMatchObject({ status: "awaiting_approval" });
+    // The answer: the job goes on with that period (Didox is not connected in this test, which the program says).
+    await t.assistant.send({
+      companyId: t.company.id,
+      text: "oktyabr",
+      chatId: t.chats.list(t.company.id)[0]!.id,
+    });
+    expect(t.proxy.requests).toHaveLength(0);
+    expect(lastChat(t)).toMatch(/Didox/);
+    expect(lastChat(t)).not.toContain("qaysi davr uchun");
+  });
+
+  it("takes the period the message names, in the words it is written in, with no question", async () => {
+    const t = setup([]);
+    t.store.setAiEnabled(t.company.id, true);
+    await t.assistant.send({ companyId: t.company.id, text: "Didoxdan 15.10.2026 dagi hujjatni kirit" });
+    expect(t.proxy.requests).toHaveLength(0);
+    expect(lastChat(t)).not.toContain("qaysi davr uchun");
+  });
+
+  it("holds the model's read of Didox to the period named, and says so", async () => {
+    const t = setup([
+      toolCall("fetch_didox_documents", { from: "2026-01-01", to: "2026-12-16" }),
+      finish("Tayyor"),
+    ]);
+    t.store.setAiEnabled(t.company.id, true);
+    await t.assistant.send({ companyId: t.company.id, text: "oktyabr oyidagi fakturalarni ko'rib chiq" });
+    // Didox is not connected here: the tool answers that, after the period was held (no refusal of the read).
+    expect(toldBack(t)).not.toContain("PERIOD_NOT_NAMED");
+    expect(toldBack(t)).not.toContain("OUTSIDE_PERIOD");
+  });
+
+  it("refuses the model's read of the year so far when no period was named, and sends it to ask", async () => {
+    const t = setup([toolCall("fetch_didox_documents", {}), finish("Qaysi davr?")]);
+    t.store.setAiEnabled(t.company.id, true);
+    await t.assistant.send({ companyId: t.company.id, text: "Didoxdagi fakturalarni ko'rib chiq" });
+    expect(toldBack(t)).toContain("PERIOD_NOT_NAMED");
+    expect(toldBack(t)).toContain("ONE short question");
+  });
+
+  it("keeps a follow-up inside the period named before it", async () => {
+    const t = setup([
+      toolCall("fetch_didox_documents", { from: "2026-01-01", to: "2026-12-16" }),
+      finish("OK"),
+    ]);
+    t.store.setAiEnabled(t.company.id, true);
+    const chat = t.chats;
+    // The first message names the month; the second ("ha") names nothing but is under the same period.
+    t.chats.save({
+      ...(t.chats.load(t.company.id, "00000000-0000-4000-8000-000000000001") ?? {
+        id: "00000000-0000-4000-8000-000000000001",
+        companyId: t.company.id,
+        title: "x",
+        createdAt: new Date().toISOString(),
+        updatedAt: new Date().toISOString(),
+        messages: [],
+        entries: [],
+        framePeriod: { from: "2026-10-01", to: "2026-10-31" },
+      }),
+    } as never);
+    void chat;
+    await t.assistant.send({
+      companyId: t.company.id,
+      text: "ha",
+      chatId: "00000000-0000-4000-8000-000000000001",
+    });
+    expect(toldBack(t)).not.toContain("PERIOD_NOT_NAMED");
+  });
+
+  it("says when 'done' was not done: the answer claims a change and no card ended in an entry", async () => {
+    const t = setup([finish("Hujjat 1C ga kiritildi va provodka qilindi.")]);
+    t.store.setAiEnabled(t.company.id, true);
+    await t.assistant.send({ companyId: t.company.id, text: "bu realizatsiyani yarat va kirit" });
+    expect(shown(t)).toContain("hech narsa yozilmagan");
+  });
+
+  it("says nothing of the kind when the answer is about figures", async () => {
+    const t = setup([finish("Qoldiq 5 mln, hisobot bajarildi.")]);
+    t.store.setAiEnabled(t.company.id, true);
+    await t.assistant.send({ companyId: t.company.id, text: "5110 qoldig'i qancha bo'lsa ayt" });
+    expect(shown(t)).not.toContain("hech narsa yozilmagan");
+  });
+});

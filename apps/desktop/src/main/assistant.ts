@@ -177,12 +177,15 @@ import {
   offlineAnswer,
   ratesText,
   readEngineTask,
+  askPeriodText,
   revaluationText,
   taskFromRoute,
   type EngineTask,
 } from "./engine-tasks.js";
 import { itemSalesText, readItemSales } from "./engine/item-sales.js";
+import { claimsUnwritten, unwrittenNote } from "./ai/claims.js";
 import type { Ocr } from "./invoice/ocr.js";
+import { DIDOX_READERS, type Period, guardPeriod, periodOf } from "./period.js";
 import { ROUTE_PAUSE_MS, ROUTE_TIMEOUT_MS, decisionOf, routeInput, worthRouting } from "./ai/route.js";
 import { anyReportText, estimateNote } from "./engine/report-text.js";
 import { DEFAULT_PROFILE, vatOn } from "./engine/tax-tables.js";
@@ -303,6 +306,7 @@ function sleep(ms: number, signal: AbortSignal): Promise<void> {
 const ENGINE_TOOL = {
   bank: "propose_bank_payments",
   didox_in: "propose_didox_invoices",
+  ask_period: "propose_didox_invoices",
   didox_files: "propose_didox_invoices",
   didox_sales: "propose_didox_sales",
   rates: "propose_currency_rates",
@@ -384,6 +388,10 @@ interface Run {
   reads: number;
   /** The groups of specialist tools this question is offered: by what it says, and what the model loaded (load_tools). */
   groups: Set<ToolGroup>;
+  /** What the accountant asked, in their words (for the checks of the answer). */
+  question: string;
+  /** The period the accountant named for this question or, failing that, last in this chat: Didox is read inside it only. */
+  frame: Period | null;
 }
 
 type Emit = (event: DistributiveOmit<AssistantEvent, "companyId">) => void;
@@ -563,6 +571,10 @@ export class AssistantService {
         if (attached.blocks.length > 0 && !asksToPost(question)) this.unposted.add(companyId);
         // Once a chat starts entering documents, every follow-up ("Дидокдан 2024 ни ҳам кирит", "ҳа") is the same work.
         if (attached.blocks.length > 0 || ENTRY_WORDS.test(question)) chat.entry = true;
+        // The period the accountant names holds for the reads of this question and the follow-ups after it (until another is named).
+        const namedPeriod = periodOf(question, new Date().toISOString());
+        if (namedPeriod) chat.framePeriod = namedPeriod;
+        const framed = namedPeriod ?? chat.framePeriod ?? null;
         const run: Run = {
           policy: await this.engine.policy(),
           task: classifyTask(question, attached.blocks.length > 0),
@@ -572,6 +584,8 @@ export class AssistantService {
           trace: new TraceBuilder(),
           bankRowReads: 0,
           reads: 0,
+          question,
+          frame: framed,
           groups: new Set([
             ...initialToolGroups(question, chat, attached.blocks.length > 0),
             ...decided.groups,
@@ -707,8 +721,16 @@ export class AssistantService {
     /** The job the small model named (checked), when the words alone did not name one. */
     named?: EngineTask,
   ): Promise<Result<null> | null> {
+    // The answer to "which period?": the job that asked goes on with it.
+    const waiting = chat.askedPeriod;
+    chat.askedPeriod = undefined;
+    const answered =
+      waiting && Date.now() - Date.parse(waiting.at) < 6 * 3_600_000
+        ? periodOf(question, new Date().toISOString())
+        : null;
     const task =
       named ??
+      (waiting && answered ? ({ kind: waiting.job, ...answered } as EngineTask) : null) ??
       readEngineTask(question, {
         hasBank: (chat.bank ?? []).length > 0,
         today: new Date().toISOString(),
@@ -795,6 +817,11 @@ export class AssistantService {
           );
         }
         return done(result, (data) => batchText(data, lang));
+      }
+      case "ask_period": {
+        chat.askedPeriod = { job: task.job, at: new Date().toISOString() };
+        journal(ENGINE_TOOL.didox_in, "awaiting_approval");
+        return this.reply(chat, askPeriodText(lang), emit);
       }
       case "didox_files": {
         // The invoices in the chat: those addressed to this company are receipts, those it issued are sales, each side with its
@@ -1428,6 +1455,11 @@ export class AssistantService {
         if (answer.stopReason === "refusal") {
           return this.fail(emit, "AI_REFUSED", "The assistant declined to answer this question");
         }
+        // "Done" that did not happen: the program knows what was written in this question.
+        const said = answer.content.flatMap((b) => (b.type === "text" ? [b.text] : [])).join("\n");
+        if (claimsUnwritten(said, run.question, run.trace.wrote)) {
+          emit({ type: "text", text: `\n\n${unwrittenNote(langOf(run.question))}` });
+        }
         emit({ type: "done" });
         return { ok: true, data: null };
       }
@@ -1572,6 +1604,8 @@ export class AssistantService {
         trace: new TraceBuilder(),
         bankRowReads: 0,
         reads: 0,
+        question: "",
+        frame: null,
         groups: new Set<ToolGroup>(),
       });
     });
@@ -1891,7 +1925,22 @@ export class AssistantService {
         },
       };
     }
-    if (isProposalTool(use.name)) return this.propose(chat, use.name, input.data, emit, signal);
+    // A read of Didox stays inside the period the accountant asked for; with none named it is not a whole year.
+    let periodNote: string | undefined;
+    if (DIDOX_READERS.has(use.name)) {
+      const data = input.data as { from?: string; to?: string };
+      const guarded = guardPeriod(use.name, data, {
+        frame: run.frame,
+        last: chat.didoxPeriod ?? null,
+        today: new Date().toISOString(),
+      });
+      if (!guarded.ok) return { ok: false, code: guarded.code, message: guarded.message };
+      if (guarded.from !== undefined) data.from = guarded.from;
+      if (guarded.to !== undefined) data.to = guarded.to;
+      periodNote = guarded.note;
+    }
+    if (isProposalTool(use.name))
+      return withNote(await this.propose(chat, use.name, input.data, emit, signal), periodNote);
     // The cost stop: a question that keeps reading 1C without writing is exploring. Past the budget the model is told
     // to answer with what it has or ask, so that no question can run for an hour and use the day's limit.
     if (use.name === "run_query" || use.name === "describe_objects" || use.name === "get_object") {
@@ -1933,7 +1982,7 @@ export class AssistantService {
     if (use.name === "fetch_didox_documents") {
       // Entering what Didox holds is transcription, not open thinking: the next steps run at the import effort.
       run.import = true;
-      return this.fetchDidox(chat, input.data as FetchDidoxInput, signal);
+      return withNote(await this.fetchDidox(chat, input.data as FetchDidoxInput, signal), periodNote);
     }
     if (use.name === "learn_accounting_policy") {
       return this.learnAccountingPolicy(chat);
@@ -5801,6 +5850,19 @@ function mergeBank(before: BankStatement[], added: BankStatement[]): BankStateme
   const map = new Map(before.map((s) => [s.fileName.toLowerCase(), s]));
   for (const s of added) map.set(s.fileName.toLowerCase(), s);
   return [...map.values()];
+}
+
+/** A result with a line added for the model (what the program changed in its request); a failed result is left as it is. */
+function withNote(result: ToolResult, note: string | undefined): ToolResult {
+  if (
+    !note ||
+    !result.ok ||
+    typeof result.data !== "object" ||
+    result.data === null ||
+    Array.isArray(result.data)
+  )
+    return result;
+  return { ...result, data: { ...(result.data as Record<string, unknown>), periodNote: note } };
 }
 
 function mergeDidox(before: DidoxDocument[], added: DidoxDocument[]): DidoxDocument[] {
