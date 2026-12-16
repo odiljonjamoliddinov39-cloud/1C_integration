@@ -18,6 +18,8 @@ export interface FlowFacts {
   posted: CreatedDocument[];
   /** Drafts made in Didox by this chat. */
   drafts: number;
+  /** Rows of the attached statements this chat has not entered (some may be in 1C already). */
+  bankRowsLeft?: number;
 }
 
 const SALE = "Документ.РеализацияТоваровУслуг";
@@ -31,10 +33,11 @@ export function flowLine(f: FlowFacts): string {
   const salesPosted = count(f.posted, SALE);
   const invoicesOpen = count(f.created, INVOICE);
   const invoicesPosted = count(f.posted, INVOICE);
-  const started = f.bankAttached || salesOpen + salesPosted + invoicesOpen + invoicesPosted + f.drafts > 0;
-  if (!started) return "";
+  // Only a chat with a statement, or one that made a sale, is in the order: an invoice or a draft alone is another task.
+  if (!f.bankAttached && salesOpen + salesPosted === 0) return "";
   const done = [
-    f.bankEntered && "statement entered into 1C",
+    f.bankEntered &&
+      `statement read and entered into 1C${f.bankRowsLeft ? ` (${f.bankRowsLeft} rows not entered by this chat: already in 1C, or left for the accountant)` : ""}`,
     salesOpen + salesPosted > 0 && `sales made ${salesOpen + salesPosted} (posted ${salesPosted})`,
     invoicesOpen + invoicesPosted > 0 &&
       `invoices written ${invoicesOpen + invoicesPosted} (posted ${invoicesPosted})`,
@@ -54,6 +57,6 @@ export function flowLine(f: FlowFacts): string {
     next = "write the invoice (СчетФактураВыданный) from each posted sale that has none";
   else if (f.drafts < invoicesPosted)
     next = "make the Didox draft (propose_didox_draft) of each posted invoice that has none";
-  else next = "none: the standing order is complete for what was chosen";
+  else next = "nothing: the standing order is complete for what was chosen";
   return `Standing order of work (statement → 1C → sale, post → invoice, post → Didox draft): done: ${done.length > 0 ? done.join("; ") : "nothing yet"}; next step: ${next}. Do exactly this next step, only when the accountant asks to go on, and name it in one line when a step ends.`;
 }

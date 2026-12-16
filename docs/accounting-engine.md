@@ -387,3 +387,8 @@ made in Didox (never signed or sent by the program). The program knows where a c
 only that step, when the accountant asks to go on, and names the next one in a line; a request for a later step is answered by the earlier
 step first, for the same documents. Steps 3–5 are only for the customers the accountant chose; if not said, the model asks once with the
 list of customers and their payment sums.
+
+The order applies to a chat with a statement attached, or one that made a sale (an invoice or a draft alone is another task). The statement
+step counts as done when the statement was read and judged against 1C (what 1C already held counts); the line says how many rows this chat
+did not enter. An invoice made from a sale is remembered as made and unposted; a sale created already posted is remembered as posted.
+The line is a hint to the model, not a gate: a bare "проведи" still posts what the chat created.

@@ -8,8 +8,18 @@ const INVOICE = "Документ.СчетФактураВыданный";
 const base = { bankAttached: false, bankEntered: false, created: [], posted: [], drafts: 0 };
 
 describe("the standing order of work", () => {
-  it("says nothing before the chat has started it", () => {
+  it("says nothing before the chat has started it, or when an invoice or a draft stands alone", () => {
     expect(flowLine(base)).toBe("");
+    expect(flowLine({ ...base, created: [doc(INVOICE, 1)], drafts: 1 })).toBe("");
+  });
+
+  it("goes on from a sale when there is no statement", () => {
+    expect(flowLine({ ...base, posted: [doc(SALE, 1)] })).toContain("write the invoice");
+  });
+
+  it("tells how many rows of the statement this chat did not enter", () => {
+    const line = flowLine({ ...base, bankAttached: true, bankEntered: true, bankRowsLeft: 48 });
+    expect(line).toContain("48 rows not entered by this chat");
   });
 
   it("names the next step, in order", () => {
@@ -22,7 +32,9 @@ describe("the standing order of work", () => {
       "post the invoices",
     );
     expect(flowLine({ ...entered, posted: [doc(SALE, 1), doc(INVOICE, 2)] })).toContain("Didox draft");
-    expect(flowLine({ ...entered, posted: [doc(SALE, 1), doc(INVOICE, 2)], drafts: 1 })).toContain("none");
+    expect(flowLine({ ...entered, posted: [doc(SALE, 1), doc(INVOICE, 2)], drafts: 1 })).toContain(
+      "next step: nothing: the standing order is complete",
+    );
   });
 
   it("counts what is done", () => {
@@ -32,6 +44,6 @@ describe("the standing order of work", () => {
       bankEntered: true,
       posted: [doc(SALE, 1), doc(SALE, 2)],
     });
-    expect(line).toContain("statement entered into 1C; sales made 2 (posted 2)");
+    expect(line).toContain("statement read and entered into 1C; sales made 2 (posted 2)");
   });
 });
