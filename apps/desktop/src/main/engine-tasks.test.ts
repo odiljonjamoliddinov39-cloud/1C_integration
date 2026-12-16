@@ -67,6 +67,10 @@ describe("the jobs the program does by itself", () => {
       "Didoxdan fakturalarni kirit",
     ])
       expect(readEngineTask(text, noBank)).toMatchObject({ kind: "ask_period" });
+    expect(readEngineTask("Didoxdan fakturalarni kirit", noBank)).toEqual({
+      kind: "ask_period",
+      job: "didox_in",
+    });
     expect(readEngineTask("Didoxdan chiqarilgan fakturalarni kirit", noBank)).toEqual({
       kind: "ask_period",
       job: "didox_sales",
