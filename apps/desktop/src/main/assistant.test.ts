@@ -6782,3 +6782,27 @@ describe("the program does not read a stretch nobody asked for", () => {
     expect(shown(t)).not.toContain("hech narsa yozilmagan");
   });
 });
+
+describe("the standing order of work", () => {
+  it("tells the model where the chat is in it and what the next step is", async () => {
+    const t = setup([
+      () => [{ type: "message" as const, stopReason: "end_turn", content: [{ type: "text", text: "OK" }] }],
+    ]);
+    t.store.setAiEnabled(t.company.id, true);
+    const id = "00000000-0000-4000-8000-000000000003";
+    t.chats.save({
+      id,
+      companyId: t.company.id,
+      title: "x",
+      createdAt: new Date().toISOString(),
+      updatedAt: new Date().toISOString(),
+      messages: [],
+      entries: [],
+      created: [{ object: "Документ.РеализацияТоваровУслуг", ref: "r1", presentation: "Реализация 1" }],
+    } as never);
+    await t.assistant.send({ companyId: t.company.id, text: "davom et", chatId: id });
+    const policy = String(t.proxy.requests[0]?.policy ?? "");
+    expect(policy).toContain("Standing order of work");
+    expect(policy).toContain("next step: post the sales");
+  });
+});

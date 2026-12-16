@@ -184,6 +184,7 @@ import {
   type EngineTask,
 } from "./engine-tasks.js";
 import { itemSalesText, readItemSales } from "./engine/item-sales.js";
+import { flowLine } from "./flow.js";
 import { claimsUnwritten, unwrittenNote, withoutDoneClaims } from "./ai/claims.js";
 import type { Ocr } from "./invoice/ocr.js";
 import { DIDOX_READERS, type Period, guardPeriod, lastRead, periodOf } from "./period.js";
@@ -2362,6 +2363,18 @@ export class AssistantService {
       };
     }
     const document = result.data as CreateInvoiceResult;
+    // An invoice made from a sale is left unposted: it is what "post them" and the standing order go on from.
+    if (proposal.kind === "invoice_issued" && !document.duplicate) {
+      chat.created = [
+        ...(chat.created ?? []).filter((d) => d.ref !== document.ref),
+        {
+          object: "Документ.СчетФактураВыданный",
+          ref: document.ref,
+          presentation: `Счет-фактура выданный ${document.number} от ${document.date.slice(0, 10)}`,
+        },
+      ].slice(-1000);
+      this.save(chat);
+    }
     decided({ status: "created", document });
     return { ok: true, data: { status: document.duplicate ? "already_exists" : "created", document } };
   }
@@ -2456,6 +2469,19 @@ export class AssistantService {
     if (chat.bank?.length)
       lines.push(`bank statements attached: ${chat.bank.map((b) => b.fileName).join(", ")}`);
     if (chat.tables?.length) lines.push(`files attached: ${chat.tables.map((t) => t.name).join(", ")}`);
+    const flow = flowLine({
+      bankAttached: (chat.bank ?? []).length > 0,
+      bankEntered: chat.bankRun === true || (chat.bankDone ?? []).length > 0,
+      created: made,
+      posted: chat.posted ?? [],
+      drafts: (chat.didoxDrafts ?? []).length,
+      bankRowsLeft: (chat.bank ?? []).reduce(
+        (n, st) =>
+          n + st.payments.filter((_, i) => !(chat.bankDone ?? []).includes(`${st.fileName}#${i + 1}`)).length,
+        0,
+      ),
+    });
+    if (flow) lines.push(flow);
     return `State of this chat (read short messages against it; do not search 1C or Didox for what it already says): ${
       lines.length > 0 ? lines.join("; ") : "nothing created here, nothing attached."
     }`;
@@ -4498,6 +4524,8 @@ export class AssistantService {
       );
     let moved = await moveOwn();
     if (signal.aborted) return { ok: false, code: "STOPPED", message: "Stopped by the user" };
+    // The statement has been read and judged against 1C: the step of the standing order is done (what 1C already held counts).
+    chat.bankRun = true;
     const notEntered = {
       ...notEnteredOf(plan, chosen, moved),
       ...(beneficiaries.found + beneficiaries.unknown.length + beneficiaries.ambiguous.length > 0
@@ -5279,7 +5307,15 @@ export class AssistantService {
   /** A document this chat created and left unposted, so that "post them" needs no list from the model. */
   private noteCreated(chat: StoredChat, state: ObjectState): void {
     // Documents only: a counterparty or an item made on the way is not something to post.
-    if (state.posted || !state.ref || !state.object.startsWith("Документ.")) return;
+    if (!state.ref || !state.object.startsWith("Документ.")) return;
+    // Made already posted: not something to post, but the standing order counts it as made and posted.
+    if (state.posted) {
+      chat.posted = [
+        ...(chat.posted ?? []).filter((d) => d.ref !== state.ref),
+        { object: state.object, ref: state.ref, presentation: state.presentation },
+      ].slice(-1000);
+      return;
+    }
     const list = (chat.created ?? []).filter((d) => d.ref !== state.ref);
     list.push({ object: state.object, ref: state.ref, presentation: state.presentation });
     chat.created = list.slice(-1000);
@@ -5317,6 +5353,9 @@ export class AssistantService {
     if (data?.status === "done") {
       const posted = new Set(
         (data.applied ?? []).filter((a) => a.object.posted).map((a) => list[a.n - 1]?.ref),
+      );
+      chat.posted = [...(chat.posted ?? []), ...(chat.created ?? []).filter((d) => posted.has(d.ref))].slice(
+        -1000,
       );
       chat.created = (chat.created ?? []).filter((d) => !posted.has(d.ref));
       this.save(chat);
