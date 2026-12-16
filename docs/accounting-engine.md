@@ -158,6 +158,41 @@ without becoming a document of the chat.
 Not covered yet: scanned PDFs (a PDF with no text layer: its pages are not turned into pictures here, so the model reads it), invoices in Uzbek (Cyrillic or Latin) pictures (the Russian model reads their
 letters badly, so they are refused by the unsure-word check and go to the model), forms whose table spans pages.
 
+## What was asked, and no more (`period.ts`, `ai/claims.ts`)
+
+A small request grew into a big one because the program did not read the period of the message and the model's tools defaulted to
+the year. Now:
+
+- **The period is read in the words accountants use** (`periodOf`): two dates, one date ("15.10.2026", "15 oktyabr", since it with
+  "dan beri" / "с"), a month in Uzbek Latin or Cyrillic or Russian ("oktyabr", "октябрь", "oktyabrda"), a range of months, a quarter, today,
+  yesterday, this and last month, week and year, a year. The year before a month ("2026 oktyabr") is not a day; a month still to come this
+  year means last year's. No period named is `null`, never the year so far.
+- **A job that reads Didox with no period named asks** ("Didox'ni qaysi davr uchun o'qiyin?", the program, no model) and goes on with the
+  answer ("oktyabr"). The period of the last Didox read in this chat (a follow-up) still counts.
+- **The model's reads of Didox are held to the period** (`guardPeriod`, `fetch_didox_documents` and the proposals that read Didox): the
+  period named in the question, or last in this chat, is the frame; an end the model left out or put outside it is brought inside, and the
+  result says so (`periodNote`). With no period named, a read of the year so far or of more than about a quarter is refused and the model is
+  told to ask one short question; a read inside the last Didox read of the chat goes through. A follow-up ("ha", "давом эт") stays inside
+  the period named before it (`framePeriod`).
+- **"Done" that did not happen** (`claimsUnwritten`): when the question asked for a change, the answer says it was made, and no card ended
+  in an entry in this question (`TraceBuilder.wrote`), the program adds a line saying nothing was written. A question about figures is never
+  marked.
+- The prompt says it in words too: do exactly what was asked, a request about one document is about that document, never read a period
+  nobody named, say "entered" only when a card ended in an entry.
+
+Found in a real chat (a sale written for a customer, then "make the draft in Didox"):
+
+- **"Didoxga qoralama yarat" / "Didoxdan yubor" is not a reading of Didox.** A message with a draft or sending word (`OUTBOUND`) is
+  never the job that enters Didox documents into 1C, from the words or from the small model; it goes to the model with the document.
+  The small model's own dates are not taken for Didox jobs either: the period is the message's own, else the last read of the chat,
+  else the program asks.
+- **A message that asks to make a document is no report.** "...realizatsiya faktura yozib ber" with goods named is not `item_sales`.
+- **"Enter this invoice" works on the invoices that message brought** (`chat.newDidox`), not on every invoice the chat has held.
+- **A period answer is a short message that asks nothing else** (`periodAnswer`): "oktyabr", "2024"; "oktyabr, kiritma" and a message
+  with a job of its own are new requests. A year-so-far read from before is not reused as a named period (`lastRead`).
+- The model is told: no menu of next steps, a bare "ha" answers only what was asked, no bulk delete/post/send on a bare yes, and a card
+  whose count differs from what was agreed is said so first.
+
 ## The engine's own database (seeded), so the model is only the small part
 
 The work is split in tiers, the cheapest that can do it first:

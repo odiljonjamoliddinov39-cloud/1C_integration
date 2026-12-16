@@ -7,6 +7,7 @@
  */
 import { type RouteDecision, searchKnowledge } from "@platform/shared";
 
+import { periodOf } from "./period.js";
 import type { Lang } from "./router.js";
 
 export type ReportKind =
@@ -28,6 +29,8 @@ export type EngineTask =
   | { kind: "bank"; from?: string; to?: string }
   | { kind: "didox_in"; from: string; to: string }
   | { kind: "didox_sales"; from: string; to: string }
+  /** Didox is to be read for a period the message does not name: the program asks which, it does not take the year. */
+  | { kind: "ask_period"; job: "didox_in" | "didox_sales" }
   /**
    * The documents already in the chat (files attached, or read from Didox before): the received ones as receipts, the issued
    * ones as sales; the message may name one side.
@@ -63,6 +66,12 @@ const ENTER =
 // "Do not enter", "kiritma", "не вводи": the same verb said against.
 const NOT_ENTER =
   /(kiritma|kirgizma|kiritmang|киритма|киритманг|не\s+(вводи|вноси|заноси|загружай|надо|нужно|вводить|вносить)|ne\s+vvod|don'?t|do\s+not|kerak\s+emas|керак\s+эмас|qilma|қилма)/u;
+// "Create a draft in Didox", "send via Didox": the work goes OUT to Didox from a document of 1C, so it is no reading of Didox.
+const OUTBOUND =
+  /(qoralama|қоралама|черновик|draft|yubor|юбор|отправ|\bsend\b|didoxga|didoxda\s+(?:yarat|qil|tuz|chiqar)|в\s+дидокс|на\s+дидокс|to\s+didox)/u;
+// Words that ask to make something ("yozib ber", "yarat", "создай"): a message with them is no question for a report.
+const MAKE =
+  /(yozib\s+ber|\byoz\b|yarat|tuz\b|tuzib|chiqar|kirit|йозиб\s+бер|ярат|создай|создать|выпиши|выписать|напиши|сделай|оформи|\bcreate\b|\bmake\b|\bwrite\b|\bissue\b|\bdraft\b)/u;
 const SALES =
   /(sotuv|сотув|реал[иь]?[зц]|продаж|chiquvchi|chikuvchi|чиқувчи|чикувчи|исходящ|выставлен|chiqarilgan|chikarilgan|чиқарилган|чикарилган|issued|sales)/u;
 const RECEIPTS =
@@ -212,7 +221,7 @@ export function readEngineTask(
 ): EngineTask | null {
   const t = norm(text);
   if (t.trim().length > 400) return null;
-  const period = periodIn(t);
+  const period = periodOf(t, ctx.today);
   const year = todayOf(ctx.today).slice(0, 4);
   const whole = period ?? { from: `${year}-01-01`, to: todayOf(ctx.today) };
 
@@ -256,10 +265,12 @@ export function readEngineTask(
     if (!ctx.hasBank || (INVOICE_WORDS.test(t) && !STATEMENT.test(t))) return { kind: "didox_files", side };
     if (!STATEMENT.test(t) && !DIDOX.test(t)) return null;
   }
-  if (DIDOX.test(t) && enter) {
-    // No period named: the one of the last Didox read in this chat (a follow-up about the same stretch), else the year so far.
-    const span = period ?? ctx.lastDidox ?? whole;
-    return SALES.test(t) ? { kind: "didox_sales", ...span } : { kind: "didox_in", ...span };
+  if (DIDOX.test(t) && enter && !OUTBOUND.test(t)) {
+    // No period named: the one of the last Didox read in this chat (a follow-up about the same stretch); else the program asks,
+    // it never takes the year so far on its own.
+    const job = SALES.test(t) ? "didox_sales" : "didox_in";
+    const span = period ?? ctx.lastDidox;
+    return span ? { kind: job, ...span } : { kind: "ask_period", job };
   }
   if (ctx.hasBank && enter && (STATEMENT.test(t) || !DIDOX.test(t)))
     return { kind: "bank", ...(period ?? {}) };
@@ -295,9 +306,17 @@ export function readEngineTask(
  */
 export function taskFromRoute(
   decision: RouteDecision,
-  ctx: { hasBank: boolean; today: string; lastDidox?: { from: string; to: string } | undefined },
+  ctx: {
+    hasBank: boolean;
+    today: string;
+    lastDidox?: { from: string; to: string } | undefined;
+    /** The message itself, and the period its own words name: what the decision is checked against. */
+    question?: string;
+    messagePeriod?: { from: string; to: string } | null;
+  },
 ): EngineTask | null {
   const today = todayOf(ctx.today);
+  const said = norm(ctx.question ?? "");
   const year = today.slice(0, 4);
   // A real calendar day: "2025-02-31" would be taken by Date.parse as March 3rd.
   const valid = (d: string | undefined) =>
@@ -327,8 +346,12 @@ export function taskFromRoute(
     case "didox_in":
     case "didox_sales": {
       if (!writes) return null;
-      const span = named ?? ctx.lastDidox ?? whole;
-      return { kind: decision.task, ...span };
+      // Work that goes out to Didox (a draft, a sending), or entering said against, is no reading of Didox.
+      if (OUTBOUND.test(said) || NOT_ENTER.test(said)) return null;
+      // The stretch is the one the message names, else the one last read in this chat. The dates the small model gives are not
+      // taken: it may have filled in a period nobody wrote.
+      const span = ctx.messagePeriod ?? ctx.lastDidox;
+      return span ? { kind: decision.task, ...span } : { kind: "ask_period", job: decision.task };
     }
     case "rates":
       return writes
@@ -345,6 +368,8 @@ export function taskFromRoute(
     case "revaluation":
       return { kind: "revaluation", ...whole };
     case "item_sales": {
+      // A report is read; a message that asks to make a document is not a question for it.
+      if (MAKE.test(said)) return null;
       const terms = [...new Set((decision.terms ?? []).map((t) => t.trim()).filter((t) => t.length >= 2))];
       return terms.length > 0 ? { kind: "item_sales", ...whole, terms } : null;
     }
@@ -361,6 +386,15 @@ export function taskFromRoute(
     default:
       return null;
   }
+}
+
+/** The question the program asks when Didox is to be read and the message names no period. */
+export function askPeriodText(lang: Lang): string {
+  return lang === "ru"
+    ? "За какой период читать Didox? Напишите, например: «октябрь», «с 1.10.2026 по 15.10.2026», «прошлый месяц», «15.10.2026». Весь год сам не беру."
+    : lang === "en"
+      ? "Which period should I read Didox for? For example: “October”, “1.10.2026 – 15.10.2026”, “last month”, “15.10.2026”. I do not take the whole year on my own."
+      : "Didox'ni qaysi davr uchun o'qiyin? Masalan: «oktyabr», «1.10.2026 dan 15.10.2026 gacha», «o'tgan oy», «15.10.2026». Butun yilni o'zim olmayman.";
 }
 
 // --- The words of the answers ------------------------------------------------------------------------------
@@ -853,4 +887,19 @@ export function postingsText(data: unknown, lang: Lang): string {
     lines.push(w.noLedger((d.accountsWithoutLedger ?? []).join(", ")));
   lines.push(w.source);
   return lines.join("\n");
+}
+
+/**
+ * The answer to "which period?": a short message that names a period and asks for nothing else. A message that asks for another job
+ * of its own, says no ("kiritma"), or is long is a new request, not the answer.
+ */
+export function periodAnswer(
+  text: string,
+  ctx: Parameters<typeof readEngineTask>[1],
+): { from: string; to: string } | null {
+  const t = norm(text);
+  if (t.trim().length > 160 || NOT_ENTER.test(t)) return null;
+  const period = periodOf(t, ctx.today);
+  if (!period) return null;
+  return readEngineTask(text, ctx) ? null : period;
 }

@@ -99,6 +99,21 @@ export class TraceBuilder {
     this.steps.push(step);
   }
 
+  /** Whether any card of this question ended in a write that took effect (not a refusal, a decline, a problem list or "already there"). */
+  get wrote(): boolean {
+    const written = new Set([
+      "done",
+      "created",
+      "applied",
+      "didox_draft",
+      "draft_created",
+      "didox_deleted",
+      "draft_deleted",
+      "removed",
+    ]);
+    return this.proposals.some((s) => s.ok && (s.count ?? 0) > 0 && written.has(s.status ?? ""));
+  }
+
   private get proposals(): TraceStep[] {
     return this.steps.filter((s) => isProposal(s.tool));
   }
