@@ -388,6 +388,7 @@ export class RemoteCommands implements CommandRunner {
     const notices: string[] = [];
     const cards: ProposalCard[] = [];
     let cardId: string | null = null;
+    let lastTool = "";
     let onCard: () => void = () => undefined;
     const carded = new Promise<void>((resolve) => (onCard = resolve));
     const off = assistant.observe((event) => {
@@ -400,8 +401,9 @@ export class RemoteCommands implements CommandRunner {
           reply = "";
           break;
         case "tool":
-          // Only the tool's name: its detail can hold names and amounts.
-          progress(event.name);
+          // Only the tool's name: its detail can hold names and amounts. The same step again is not told again.
+          if (event.name !== lastTool) progress(event.name);
+          lastTool = event.name;
           break;
         case "notice":
           notices.push(event.message);

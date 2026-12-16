@@ -1,6 +1,6 @@
 import { describe, expect, it } from "vitest";
 
-import { claimsUnwritten, unwrittenNote } from "./claims.js";
+import { asksToWrite, claimsUnwritten, unwrittenNote, withoutDoneClaims } from "./claims.js";
 
 describe("an answer that says a change was made when none was", () => {
   it("is caught when the question asked for a change and nothing was written", () => {
@@ -37,5 +37,29 @@ describe("an answer that says a change was made when none was", () => {
     expect(unwrittenNote("uz")).toContain("hech narsa yozilmagan");
     expect(unwrittenNote("ru")).toContain("ничего не записано");
     expect(unwrittenNote("en")).toContain("nothing was written");
+  });
+});
+
+describe("the answer without what was not done", () => {
+  it("leaves out the sentences that say it was done and keeps the rest", () => {
+    expect(withoutDoneClaims("Hujjat kiritildi. Qaysi ombor kerak? Summa 5 mln.\nProvodka qilindi!")).toBe(
+      "Qaysi ombor kerak? Summa 5 mln.",
+    );
+    expect(withoutDoneClaims("Done")).toBe("");
+    expect(withoutDoneClaims("Qoldiq 5 mln.")).toBe("Qoldiq 5 mln.");
+  });
+
+  it("keeps a sentence that says no, or speaks of what was there before", () => {
+    const text = "Hujjat avval kiritildi. Bu safar hech narsa yaratilmadi. Provodka qilindi.";
+    expect(withoutDoneClaims(text)).toBe("Hujjat avval kiritildi. Bu safar hech narsa yaratilmadi.");
+    expect(claimsUnwritten("It was not created: the license is read-only.", "create the sale", false)).toBe(
+      false,
+    );
+    expect(claimsUnwritten("Already done earlier.", "create the sale", false)).toBe(false);
+  });
+
+  it("holds back the answer to a question that asks for a change", () => {
+    expect(asksToWrite("realizatsiya yarat")).toBe(true);
+    expect(asksToWrite("qoldiq qancha")).toBe(false);
   });
 });

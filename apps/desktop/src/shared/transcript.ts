@@ -56,7 +56,10 @@ export function applyEvent(entries: ChatEntry[], event: EntryEvent): ChatEntry[]
       return entries.slice(0, keep);
     }
     case "tool":
-      return [...entries, { kind: "tool", name: event.name, detail: event.detail }];
+      // The same step said again and again ("calculating: vat" twelve times) is one line.
+      return last?.kind === "tool" && last.name === event.name && last.detail === event.detail
+        ? entries
+        : [...entries, { kind: "tool", name: event.name, detail: event.detail }];
     case "error":
       return [...entries, { kind: "error", code: event.code, message: event.message }];
     case "confirm":

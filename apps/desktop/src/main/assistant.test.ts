@@ -218,8 +218,9 @@ describe("assistant", () => {
       "  5110 Расчетный счет,125000000,0",
     ]);
 
-    expect(events.map((e) => e.type)).toEqual(["text", "tool", "text", "done", "elapsed"]);
-    expect(events[1]).toMatchObject({ type: "tool", name: "run_query", companyId: company.id });
+    // "Checking 1C…" before the tool call is narration: not shown. The answer is.
+    expect(events.map((e) => e.type)).toEqual(["tool", "text", "done", "elapsed"]);
+    expect(events[0]).toMatchObject({ type: "tool", name: "run_query", companyId: company.id });
   });
 
   describe("a go-ahead answered with a plan", () => {
@@ -3830,7 +3831,8 @@ describe("assistant", () => {
       });
       expect(proxy.requests).toHaveLength(3);
       expect(events.some((e) => e.type === "error")).toBe(false);
-      expect(events.filter((e) => e.type === "retry")).toHaveLength(1);
+      // The cut-off "Bal" was never shown (a step's text shows when the step ends), so there is nothing to take back.
+      expect(events.filter((e) => e.type === "retry")).toHaveLength(0);
       // The chat shows the answer once, without the cut-off "Bal".
       const [saved] = assistant.chats(company.id);
       const opened = assistant.openChat(company.id, saved!.id);
@@ -3862,7 +3864,7 @@ describe("assistant", () => {
       expect(proxy.requests).toHaveLength(1);
     });
 
-    it("shows the model's progress notes, and ignores the server's pings", async () => {
+    it("does not show the model's notes about what it is about to do, and ignores the server's pings", async () => {
       const { assistant, store, company, events } = setup([
         () => [
           { type: "progress", text: "Sentyabr bank " },
@@ -3874,12 +3876,11 @@ describe("assistant", () => {
       ]);
       store.setAiEnabled(company.id, true);
       await assistant.send({ companyId: company.id, text: "Tekshir" });
-      expect(events.filter((e) => e.type === "progress")).toHaveLength(2);
+      expect(events.filter((e) => e.type === "progress")).toHaveLength(0);
       const [saved] = assistant.chats(company.id);
       const opened = assistant.openChat(company.id, saved!.id);
       expect(opened.ok && opened.data.entries).toEqual([
         { kind: "user", text: "Tekshir" },
-        { kind: "note", text: "Sentyabr bank hujjatlarini tekshiryapman" },
         { kind: "assistant", text: "Hammasi mos." },
         {
           kind: "elapsed",
@@ -6734,6 +6735,44 @@ describe("the program does not read a stretch nobody asked for", () => {
     t.store.setAiEnabled(t.company.id, true);
     await t.assistant.send({ companyId: t.company.id, text: "bu realizatsiyani yarat va kirit" });
     expect(shown(t)).toContain("hech narsa yozilmagan");
+    // The sentence that says it was done is not shown, and the model does not read it as its own earlier answer.
+    expect(shown(t)).not.toContain("provodka qilindi");
+    expect(lastChat(t)).not.toContain("provodka qilindi");
+  });
+
+  it("does not let the model read its own false 'done' on the next question", async () => {
+    const t = setup([finish("Hujjat kiritildi va provodka qilindi. Qaysi ombor?"), finish("Tushunarli")]);
+    t.store.setAiEnabled(t.company.id, true);
+    await t.assistant.send({ companyId: t.company.id, text: "realizatsiya yarat" });
+    await t.assistant.send({
+      companyId: t.company.id,
+      text: "ombor asosiy",
+      chatId: t.chats.list(t.company.id)[0]!.id,
+    });
+    const seen = JSON.stringify(t.proxy.requests[1]?.messages);
+    expect(seen).toContain("Qaysi ombor?");
+    expect(seen).not.toContain("provodka qilindi");
+  });
+
+  it("shows nothing of what the model says between its steps when the question asks for a change", async () => {
+    const t = setup([
+      () => [
+        { type: "text" as const, text: "Hujjatni yaratyapman, avval o'qiyman." },
+        {
+          type: "message" as const,
+          stopReason: "tool_use",
+          content: [
+            { type: "text", text: "Hujjatni yaratyapman, avval o'qiyman." },
+            { type: "tool_use", id: "t1", name: "learn_accounting_policy", input: {} },
+          ],
+        },
+      ],
+      finish("Qaysi ombor?"),
+    ]);
+    t.store.setAiEnabled(t.company.id, true);
+    await t.assistant.send({ companyId: t.company.id, text: "realizatsiya yarat" });
+    expect(shown(t)).not.toContain("avval o'qiyman");
+    expect(shown(t)).toContain("Qaysi ombor?");
   });
 
   it("says nothing of the kind when the answer is about figures", async () => {
