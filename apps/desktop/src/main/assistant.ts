@@ -1486,7 +1486,6 @@ export class AssistantService {
         }
         // "Done" that did not happen: the program knows what was written in this question.
         const shownText = carried + held.text;
-        carried = "";
         if (claimsUnwritten(shownText, run.question, run.trace.wrote)) {
           // The sentences that say it was done are left out of what is shown and of what the model reads of its own answer later.
           const kept = withoutDoneClaims(shownText);
