@@ -368,3 +368,12 @@ The design fills the engine from six books in phases A–G, each ending on a gat
   the engine may write to (open decision 5).
 - Phase D (payroll, alimony, loans, dividends, accountable persons) and G (the entry check over a period): each is a workflow with its own rule and fixture;
   `NOT_PLAIN` in `bank/scaffold.ts` stays until then.
+
+## What the model says is checked, not shown as it comes
+
+- For a question that asks for a change (`asksToWrite`), the model's text is held until its step ends. A step that goes on to call a tool
+  is narration ("I will create the document…") and is dropped; the final step is shown after the check: if it says a change was made and no
+  card ended in an entry, the sentences that say so are left out (`withoutDoneClaims`) — also from what the model reads of its own answer
+  later — and the program's line says that nothing was written.
+- The model's progress notes between tool calls are not shown. The steps (tool lines, cards) tell what was done; the same step repeated
+  ("calculating: vat" twelve times) is one line.

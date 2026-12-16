@@ -184,7 +184,7 @@ import {
   type EngineTask,
 } from "./engine-tasks.js";
 import { itemSalesText, readItemSales } from "./engine/item-sales.js";
-import { claimsUnwritten, unwrittenNote } from "./ai/claims.js";
+import { asksToWrite, claimsUnwritten, unwrittenNote, withoutDoneClaims } from "./ai/claims.js";
 import type { Ocr } from "./invoice/ocr.js";
 import { DIDOX_READERS, type Period, guardPeriod, lastRead, periodOf } from "./period.js";
 import { ROUTE_PAUSE_MS, ROUTE_TIMEOUT_MS, decisionOf, routeInput, worthRouting } from "./ai/route.js";
@@ -1399,6 +1399,8 @@ export class AssistantService {
       const stepStarted = Date.now();
       // Read again each step: a rule the model has just saved is in force for the rest of this question.
       const policy = this.practiceOf(chat.companyId, learned, this.chatState(chat));
+      // A question that asks for a change: what the model says is shown only after it is checked against what was written.
+      const held = asksToWrite(run.question) ? { text: "" } : undefined;
       const answer = await this.turnWithRetries(
         {
           company: companyName,
@@ -1412,6 +1414,7 @@ export class AssistantService {
         },
         emit,
         signal,
+        held,
       );
       const timing = this.timing.get(chat.companyId);
       if (timing) {
@@ -1428,6 +1431,8 @@ export class AssistantService {
         // Never an error for the user: the model goes on where it stopped. A tool call that was
         // cut off may be incomplete, so it is not run; it still needs a result.
         const notRun = { ok: false, code: "NOT_RUN", message: "Cut off at the output limit" } as const;
+        // What was written before the cut is part of the answer that goes on.
+        if (held?.text) emit({ type: "text", text: held.text });
         history.push({
           role: "user",
           content:
@@ -1472,7 +1477,21 @@ export class AssistantService {
         // "Done" that did not happen: the program knows what was written in this question.
         const said = answer.content.flatMap((b) => (b.type === "text" ? [b.text] : [])).join("\n");
         if (claimsUnwritten(said, run.question, run.trace.wrote)) {
-          emit({ type: "text", text: `\n\n${unwrittenNote(langOf(run.question))}` });
+          // The sentences that say it was done are left out of what is shown and of what the model reads of its own answer later.
+          const kept = withoutDoneClaims(held?.text ?? said);
+          emit({ type: "text", text: `${kept ? `${kept}\n\n` : ""}${unwrittenNote(langOf(run.question))}` });
+          const last = history.at(-1);
+          if (last?.role === "assistant" && Array.isArray(last.content)) {
+            let first = true;
+            last.content = last.content.flatMap((b) => {
+              if (b.type !== "text") return [b];
+              if (!first) return [];
+              first = false;
+              return [{ ...b, text: withoutDoneClaims(said) || unwrittenNote(langOf(run.question)) }];
+            });
+          }
+        } else if (held?.text) {
+          emit({ type: "text", text: held.text });
         }
         emit({ type: "done" });
         return { ok: true, data: null };
@@ -1751,9 +1770,16 @@ export class AssistantService {
    * user: the conversation is unchanged until a turn completes, so a retry repeats nothing that
    * was done in 1C. What a failed attempt had already shown is taken back first.
    */
-  private async turnWithRetries(input: AiChatInput, emit: Emit, signal: AbortSignal) {
+  private async turnWithRetries(
+    input: AiChatInput,
+    emit: Emit,
+    signal: AbortSignal,
+    /** The text of the step is kept here, not shown: the caller shows it after checking it, or not at all. */
+    held?: { text: string },
+  ) {
     for (let attempt = 1; ; attempt++) {
       let shown = false;
+      if (held) held.text = "";
       try {
         const { client, accessToken } = await this.deps.session.authorized();
         return await client.aiTurn(
@@ -1761,13 +1787,15 @@ export class AssistantService {
           input,
           {
             onText: (delta) => {
+              if (held) {
+                held.text += delta;
+                return;
+              }
               shown = true;
               emit({ type: "text", text: delta });
             },
-            onProgress: (delta) => {
-              shown = true;
-              emit({ type: "progress", text: delta });
-            },
+            // The model's notes about what it is about to do are not shown: what was done is told by the steps and the cards.
+            onProgress: () => undefined,
             onWarning: (code, message) => emit({ type: "notice", code, message }),
           },
           signal,
