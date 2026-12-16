@@ -377,3 +377,13 @@ The design fills the engine from six books in phases A–G, each ending on a gat
   later — and the program's line says that nothing was written.
 - The model's progress notes between tool calls are not shown. The steps (tool lines, cards) tell what was done; the same step repeated
   ("calculating: vat" twelve times) is one line.
+
+## The standing order of work (`flow.ts`)
+
+A bank statement is worked in one order: the statement is attached → its payments are entered into 1C → for the customers that need it
+(the accountant chooses) a sale is made and posted → the invoice is written from each posted sale and posted → a draft of each invoice is
+made in Didox (never signed or sent by the program). The program knows where a chat is from what the chat did (`created`, `posted`,
+`bankDone`, `didoxDrafts`) and puts one line in the "State of this chat" the model reads: what is done and the next step. The model does
+only that step, when the accountant asks to go on, and names the next one in a line; a request for a later step is answered by the earlier
+step first, for the same documents. Steps 3–5 are only for the customers the accountant chose; if not said, the model asks once with the
+list of customers and their payment sums.

@@ -184,6 +184,7 @@ import {
   type EngineTask,
 } from "./engine-tasks.js";
 import { itemSalesText, readItemSales } from "./engine/item-sales.js";
+import { flowLine } from "./flow.js";
 import { claimsUnwritten, unwrittenNote, withoutDoneClaims } from "./ai/claims.js";
 import type { Ocr } from "./invoice/ocr.js";
 import { DIDOX_READERS, type Period, guardPeriod, lastRead, periodOf } from "./period.js";
@@ -2456,6 +2457,14 @@ export class AssistantService {
     if (chat.bank?.length)
       lines.push(`bank statements attached: ${chat.bank.map((b) => b.fileName).join(", ")}`);
     if (chat.tables?.length) lines.push(`files attached: ${chat.tables.map((t) => t.name).join(", ")}`);
+    const flow = flowLine({
+      bankAttached: (chat.bank ?? []).length > 0,
+      bankEntered: (chat.bankDone ?? []).length > 0,
+      created: made,
+      posted: chat.posted ?? [],
+      drafts: (chat.didoxDrafts ?? []).length,
+    });
+    if (flow) lines.push(flow);
     return `State of this chat (read short messages against it; do not search 1C or Didox for what it already says): ${
       lines.length > 0 ? lines.join("; ") : "nothing created here, nothing attached."
     }`;
@@ -5317,6 +5326,9 @@ export class AssistantService {
     if (data?.status === "done") {
       const posted = new Set(
         (data.applied ?? []).filter((a) => a.object.posted).map((a) => list[a.n - 1]?.ref),
+      );
+      chat.posted = [...(chat.posted ?? []), ...(chat.created ?? []).filter((d) => posted.has(d.ref))].slice(
+        -1000,
       );
       chat.created = (chat.created ?? []).filter((d) => !posted.has(d.ref));
       this.save(chat);
